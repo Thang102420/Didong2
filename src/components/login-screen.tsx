@@ -50,12 +50,12 @@ export function LoginScreen() {
               </View>
               <View style={styles.statusPill}>
                 <View style={styles.statusDot} />
-                <Text style={styles.statusText}>IoT Gateway Trực tuyến</Text>
+                <Text style={styles.statusText}>ESP32 MQTT Ready</Text>
               </View>
             </View>
             <Text style={styles.brandTitle}>SmartOffice Hub</Text>
             <Text style={styles.brandSub}>
-              Hệ thống điều khiển Phòng Văn phòng Thông minh • ESP32 IoT (Mobile & Web)
+              Văn phòng Thông minh • ESP32 DevKit V1 & MQTT HiveMQ (Android & Web)
             </Text>
           </View>
 

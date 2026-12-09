@@ -45,7 +45,7 @@ export default function EnergyScreen() {
             <View style={{ flex: 1, gap: 4 }}>
               <Text style={styles.heroLabel}>Công suất thiết bị đang bật</Text>
               <Text style={styles.heroWatts}>
-                {(totalLiveWatts / 1000).toFixed(2)} kW
+                {totalLiveWatts} W ({(totalLiveWatts / 1000).toFixed(2)} kW)
               </Text>
               <Text style={styles.heroSub}>
                 Tổng chu kỳ {period === 'daily' ? 'hôm nay' : 'tuần này'}: {totalKwh} kWh (~
@@ -168,10 +168,10 @@ export default function EnergyScreen() {
           </View>
         </Card>
 
-        {/* AI Optimization Suggestions */}
+        {/* Optimization Suggestions */}
         <View style={styles.sectionRow}>
           <Text style={[styles.sectionTitle, { color: palette.text }]}>
-            Gợi ý tối ưu AI tự động
+            Gợi ý tối ưu tiêu thụ điện
           </Text>
           <StatusBadge
             label={`${state.energyTips.filter((t) => !t.applied).length} khả dụng`}

@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Modal,
   Pressable,
@@ -21,12 +21,12 @@ import { confirmAction, showAlert } from '@/utils/alert';
 
 const TYPE_FILTERS: { id: 'all' | DeviceType; label: string }[] = [
   { id: 'all', label: 'Tất cả' },
-  { id: 'light', label: 'Đèn LED' },
-  { id: 'ac', label: 'Điều hòa' },
-  { id: 'curtain', label: 'Rèm cửa' },
-  { id: 'lock', label: 'Khóa từ' },
-  { id: 'purifier', label: 'Lọc khí' },
-  { id: 'projector', label: 'Máy chiếu' },
+  { id: 'relay', label: 'Đèn Relay 5V' },
+  { id: 'led', label: 'LED (Quạt)' },
+  { id: 'servo', label: 'Cửa Servo' },
+  { id: 'rgb', label: 'LED RGB' },
+  { id: 'buzzer', label: 'Buzzer' },
+  { id: 'lcd', label: 'LCD 16x2' },
 ];
 
 export default function DevicesScreen() {
@@ -37,8 +37,12 @@ export default function DevicesScreen() {
     totalLiveWatts,
     addDevice,
     turnOffZoneDevices,
+    setAutoMode,
     triggerHaptic,
   } = useOffice();
+
+  const activeZone = state.zones[0];
+  const autoMode = activeZone?.autoMode ?? true;
 
   const segment: 'devices' | 'esp32' = tab === 'esp32' ? 'esp32' : 'devices';
   const [selectedType, setSelectedType] = useState<'all' | DeviceType>('all');
@@ -46,8 +50,8 @@ export default function DevicesScreen() {
   const [addVisible, setAddVisible] = useState(false);
 
   const [newName, setNewName] = useState('');
-  const [newType, setNewType] = useState<DeviceType>('light');
-  const [newGpio, setNewGpio] = useState('26');
+  const [newType, setNewType] = useState<DeviceType>('led');
+  const [newGpio, setNewGpio] = useState('27');
 
   const filteredDevices = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -65,7 +69,7 @@ export default function DevicesScreen() {
   }, [state.devices, selectedType, search]);
 
   const activeCount = useMemo(
-    () => state.devices.filter((d) => (d.type === 'lock' ? d.isLocked : d.isOn)).length,
+    () => state.devices.filter((d) => d.isOn).length,
     [state.devices]
   );
 
@@ -77,7 +81,7 @@ export default function DevicesScreen() {
   const handleTurnOffZone = () => {
     confirmAction(
       'Tắt thiết bị hàng loạt',
-      'Tắt toàn bộ đèn, điều hòa và thiết bị điện trong phòng? (Khóa cửa RFID vẫn được giữ nguyên).',
+      'Tắt toàn bộ Đèn LED, LED RGB, Relay 5V, Còi Buzzer và đóng Servo SG90?',
       () => turnOffZoneDevices('all'),
       'Tắt ngay'
     );
@@ -93,7 +97,7 @@ export default function DevicesScreen() {
       name: newName,
       type: newType,
       zoneId: state.zones[0]?.id ?? 'room-main',
-      gpioPin: Number.isFinite(parsedPin) && parsedPin > 0 ? parsedPin : 26,
+      gpioPin: Number.isFinite(parsedPin) && parsedPin > 0 ? parsedPin : 27,
     });
     setNewName('');
     setAddVisible(false);
@@ -104,12 +108,12 @@ export default function DevicesScreen() {
       <View style={styles.topHeader}>
         <View style={{ flex: 1 }}>
           <Text style={[styles.title, { color: palette.text }]}>
-            {segment === 'devices' ? 'Thiết bị IoT' : 'Phần cứng ESP32'}
+            {segment === 'devices' ? 'Thiết bị Phòng 301' : 'ESP32 DevKit V1'}
           </Text>
           <Text style={[styles.subtitle, { color: palette.textMuted }]}>
             {segment === 'devices'
-              ? `${activeCount}/${state.devices.length} hoạt động • ${(totalLiveWatts / 1000).toFixed(2)} kW`
-              : `${onlineNodes}/${state.esp32Nodes.length} mạch ESP32 trực tuyến • ${state.connectionMode.toUpperCase()}`}
+              ? `${activeCount}/${state.devices.length} hoạt động • Tải thực ${totalLiveWatts}W`
+              : `${onlineNodes}/${state.esp32Nodes.length} mạch trực tuyến • ${state.connectionMode.toUpperCase()}`}
           </Text>
         </View>
 
@@ -175,7 +179,7 @@ export default function DevicesScreen() {
                 styles.segmentText,
                 { color: segment === 'esp32' ? palette.text : palette.textMuted },
               ]}>
-              ESP32 & Cảm biến ({state.esp32Nodes.length})
+              ESP32 & Cảm biến
             </Text>
           </Pressable>
         </View>
@@ -185,6 +189,63 @@ export default function DevicesScreen() {
         <Esp32Panel />
       ) : (
         <>
+          {/* Clear Auto vs Manual Mode Selector */}
+          <View style={styles.searchWrap}>
+            <View
+              style={[
+                styles.modeCard,
+                {
+                  backgroundColor: autoMode ? palette.primarySoft : palette.warningSoft,
+                  borderColor: autoMode ? palette.primary : palette.warning,
+                },
+              ]}>
+              <View style={{ flex: 1 }}>
+                <Text
+                  style={[
+                    styles.modeTitle,
+                    { color: autoMode ? palette.primary : palette.warning },
+                  ]}>
+                  {autoMode ? 'CHẾ ĐỘ TỰ ĐỘNG (AUTO MODE)' : 'CHẾ ĐỘ THỦ CÔNG (MANUAL MODE)'}
+                </Text>
+                <Text style={[styles.modeSub, { color: palette.textSecondary }]}>
+                  {autoMode
+                    ? 'ESP32 tự bật/tắt Relay đèn (HC-SR04) & LED quạt (DHT11).'
+                    : 'Người dùng bật/tắt trực tiếp Đèn, LED mô phỏng quạt & Cửa.'}
+                </Text>
+              </View>
+              <View style={styles.modeSwitchBtns}>
+                <Pressable
+                  onPress={() => setAutoMode(true)}
+                  style={[
+                    styles.modeMiniBtn,
+                    { backgroundColor: autoMode ? palette.primary : palette.surface },
+                  ]}>
+                  <Text
+                    style={[
+                      styles.modeMiniText,
+                      { color: autoMode ? '#FFFFFF' : palette.textSecondary },
+                    ]}>
+                    Auto
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setAutoMode(false)}
+                  style={[
+                    styles.modeMiniBtn,
+                    { backgroundColor: !autoMode ? palette.warning : palette.surface },
+                  ]}>
+                  <Text
+                    style={[
+                      styles.modeMiniText,
+                      { color: !autoMode ? '#FFFFFF' : palette.textSecondary },
+                    ]}>
+                    Manual
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          </View>
+
           <View style={styles.searchWrap}>
             <View
               style={[
@@ -195,7 +256,7 @@ export default function DevicesScreen() {
               <TextInput
                 value={search}
                 onChangeText={setSearch}
-                placeholder="Tìm đèn, điều hòa, GPIO 26..."
+                placeholder="Tìm LED, RGB, Relay, Servo, Buzzer, LCD..."
                 placeholderTextColor={palette.textMuted}
                 style={[styles.searchInput, { color: palette.text }]}
               />
@@ -210,7 +271,8 @@ export default function DevicesScreen() {
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.filterRow}>
+            contentContainerStyle={styles.filterRow}
+            style={{ maxHeight: 36 }}>
             {TYPE_FILTERS.map((tf) => {
               const active = selectedType === tf.id;
               return (
@@ -281,7 +343,7 @@ export default function DevicesScreen() {
             ]}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: palette.text }]}>
-                Ghép nối thiết bị IoT mới
+                Thêm linh kiện nối ESP32
               </Text>
               <Pressable onPress={() => setAddVisible(false)}>
                 <Ionicons name="close" size={22} color={palette.textMuted} />
@@ -295,7 +357,7 @@ export default function DevicesScreen() {
               <TextInput
                 value={newName}
                 onChangeText={setNewName}
-                placeholder="VD: Quạt thông gió Relay 3"
+                placeholder="VD: Đèn LED phụ"
                 placeholderTextColor={palette.textMuted}
                 style={[
                   styles.modalInput,
@@ -310,13 +372,13 @@ export default function DevicesScreen() {
 
             <View style={styles.modalField}>
               <Text style={[styles.modalLabel, { color: palette.textSecondary }]}>
-                Chân GPIO trên mạch ESP32
+                Chân GPIO trên ESP32 DevKit V1
               </Text>
               <TextInput
                 value={newGpio}
                 onChangeText={setNewGpio}
                 keyboardType="numeric"
-                placeholder="26"
+                placeholder="25"
                 placeholderTextColor={palette.textMuted}
                 style={[
                   styles.modalInput,
@@ -331,7 +393,7 @@ export default function DevicesScreen() {
 
             <View style={styles.modalField}>
               <Text style={[styles.modalLabel, { color: palette.textSecondary }]}>
-                Loại thiết bị
+                Loại linh kiện
               </Text>
               <View style={styles.optionWrap}>
                 {TYPE_FILTERS.filter((t) => t.id !== 'all').map((t) => {
@@ -451,16 +513,7 @@ const styles = StyleSheet.create({
   filterRow: {
     paddingHorizontal: OfficeSpacing.lg,
     gap: 8,
-  },
-  pill: {
-    paddingHorizontal: 13,
-    paddingVertical: 7,
-    borderRadius: OfficeRadius.full,
-    borderWidth: 1,
-  },
-  pillText: {
-    fontSize: 12,
-    fontWeight: '700',
+    alignItems: 'center',
   },
   subPill: {
     paddingHorizontal: 12,
@@ -489,6 +542,36 @@ const styles = StyleSheet.create({
   masterBarText: {
     fontSize: 13,
     fontWeight: '700',
+  },
+  modeCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: OfficeRadius.md,
+    borderWidth: 1,
+  },
+  modeTitle: {
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  modeSub: {
+    fontSize: 11,
+    marginTop: 2,
+    lineHeight: 15,
+  },
+  modeSwitchBtns: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  modeMiniBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: OfficeRadius.sm,
+  },
+  modeMiniText: {
+    fontSize: 11,
+    fontWeight: '800',
   },
   emptyBox: {
     alignItems: 'center',

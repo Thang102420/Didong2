@@ -181,6 +181,37 @@ export default function BookingScreen() {
             </View>
           )}
 
+          {/* RFID Access History */}
+          <Text style={[styles.sectionTitle, { color: palette.text }]}>
+            Nhật ký ra vào RFID RC522 ({state.rfidLogs.length})
+          </Text>
+          {state.rfidLogs.length === 0 ? (
+            <Card style={styles.bookingCard} muted>
+              <Text style={[styles.bookingMeta, { color: palette.textMuted }]}>
+                Chưa có lượt quét thẻ RFID nào từ phần cứng. Mở màn hình RFID từ Tổng quan để xem
+                chi tiết.
+              </Text>
+            </Card>
+          ) : (
+            state.rfidLogs.slice(0, 5).map((log) => (
+            <Card key={log.id} style={styles.bookingCard}>
+              <View style={styles.rowBetween}>
+                <StatusBadge
+                  label={log.granted ? `Hợp lệ • ${log.uid}` : `Từ chối • ${log.uid}`}
+                  tone={log.granted ? 'success' : 'danger'}
+                />
+                <Text style={[styles.roomSub, { color: palette.textMuted }]}>{log.time}</Text>
+              </View>
+              <Text style={[styles.bookingTitle, { color: palette.text }]}>
+                {log.userName} ({log.method})
+              </Text>
+              <Text style={[styles.bookingMeta, { color: palette.textSecondary }]}>
+                {log.note}
+              </Text>
+            </Card>
+            ))
+          )}
+
           {/* Room Status Card */}
           <Text style={[styles.sectionTitle, { color: palette.text }]}>
             Thông tin phòng hiện tại

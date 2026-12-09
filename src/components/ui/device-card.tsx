@@ -1,10 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
-import React from 'react';
-import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import React, { useState } from 'react';
+import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 import { OfficeRadius, OfficeSpacing } from '@/constants/office-theme';
 import { useOffice } from '@/context/office-context';
-import { AcMode, LightTone, PurifierSpeed, SmartDevice } from '@/types/office';
+import { RGB_COLOR_PRESETS } from '@/data/mock-office';
+import { SmartDevice } from '@/types/office';
+import { showAlert } from '@/utils/alert';
+import { StatusBadge } from './badge';
 import { Card } from './card';
 
 interface DeviceCardProps {
@@ -13,53 +16,68 @@ interface DeviceCardProps {
 
 const DEVICE_META: Record<
   SmartDevice['type'],
-  { icon: keyof typeof Ionicons.glyphMap; colorKey: 'warning' | 'cyan' | 'purple' | 'success' | 'primary' }
+  {
+    icon: keyof typeof Ionicons.glyphMap;
+    colorKey: 'warning' | 'cyan' | 'purple' | 'success' | 'primary' | 'danger';
+  }
 > = {
-  light: { icon: 'bulb-outline', colorKey: 'warning' },
-  ac: { icon: 'snow-outline', colorKey: 'cyan' },
-  curtain: { icon: 'albums-outline', colorKey: 'purple' },
-  lock: { icon: 'lock-closed-outline', colorKey: 'success' },
-  purifier: { icon: 'leaf-outline', colorKey: 'success' },
-  projector: { icon: 'videocam-outline', colorKey: 'primary' },
+  relay: { icon: 'bulb-outline', colorKey: 'warning' },
+  led: { icon: 'aperture-outline', colorKey: 'cyan' },
+  rgb: { icon: 'color-palette-outline', colorKey: 'purple' },
+  servo: { icon: 'sync-circle-outline', colorKey: 'success' },
+  buzzer: { icon: 'volume-high-outline', colorKey: 'danger' },
+  lcd: { icon: 'tv-outline', colorKey: 'primary' },
 };
 
-const LIGHT_TONES: { id: LightTone; label: string }[] = [
-  { id: 'warm', label: 'Ấm 3000K' },
-  { id: 'neutral', label: 'Tự nhiên' },
-  { id: 'cool', label: 'Trắng 6500K' },
-];
-
-const AC_MODES: { id: AcMode; label: string }[] = [
-  { id: 'cool', label: 'Làm lạnh' },
-  { id: 'auto', label: 'Tự động' },
-  { id: 'eco', label: 'Eco' },
-  { id: 'fan', label: 'Quạt' },
-];
-
-const PURIFIER_SPEEDS: { id: PurifierSpeed; label: string }[] = [
-  { id: 'quiet', label: 'Yên tĩnh' },
-  { id: 'auto', label: 'Tự động' },
-  { id: 'turbo', label: 'Turbo' },
-];
-
 export function DeviceCard({ device }: DeviceCardProps) {
-  const { palette, toggleDevice, updateDevice } = useOffice();
+  const { state, palette, toggleDevice, updateDevice, setAutoMode, sendLcdMessage } = useOffice();
+  const [lcdDraft, setLcdDraft] = useState(device.lcdText ?? 'P.301 SAN SANG');
+
   const meta = DEVICE_META[device.type];
   const accentColor =
-    device.type === 'lock' && !device.isLocked
-      ? palette.warning
+    device.type === 'rgb' && device.rgbColor
+      ? device.rgbColor === '#F8FAFC'
+        ? palette.primary
+        : device.rgbColor
       : palette[meta.colorKey];
 
-  const isLock = device.type === 'lock';
-  const isActive = isLock ? Boolean(device.isLocked) : device.isOn;
+  const zone = state.zones[0];
+  const isAutoControlled = Boolean(zone?.autoMode) && (device.type === 'relay' || device.type === 'led');
 
-  const statusText = isLock
-    ? device.isLocked
-      ? 'Đang khóa an toàn'
-      : 'Đang mở khóa'
-    : device.isOn
-      ? `Đang bật • ${device.powerWatts}W`
-      : 'Đã tắt • 0W';
+  const handleToggle = () => {
+    const res = toggleDevice(device.id);
+    if (!res.ok && res.reason) {
+      showAlert('Không thể thực hiện thao tác', res.reason);
+    }
+  };
+
+  const handleUpdate = (patch: Partial<SmartDevice>) => {
+    const res = updateDevice(device.id, patch);
+    if (!res.ok && res.reason) {
+      showAlert('Không thể thực hiện thao tác', res.reason);
+    }
+  };
+
+  const statusText =
+    device.type === 'servo'
+      ? `Góc ${device.level ?? 0}° (${device.isOn ? 'Đang mở' : 'Đang đóng'})`
+      : device.type === 'lcd'
+        ? 'I2C 16x2 đang hiển thị'
+        : device.type === 'buzzer'
+          ? device.isOn
+            ? 'ĐANG PHÁT CÒI BÁO ĐỘNG!'
+            : 'Chế độ chờ an ninh'
+          : device.type === 'relay'
+            ? device.isOn
+              ? `Chiếu sáng BẬT • ${device.powerWatts}W`
+              : 'Chiếu sáng TẮT • 0W'
+            : device.type === 'led'
+              ? device.isOn
+                ? 'LED sáng (Mô phỏng Quạt BẬT)'
+                : 'LED tắt (Mô phỏng Quạt TẮT)'
+              : device.isOn
+                ? `Đang bật • ${device.powerWatts}W`
+                : 'Đã tắt • 0W';
 
   return (
     <Card style={styles.card}>
@@ -68,17 +86,13 @@ export function DeviceCard({ device }: DeviceCardProps) {
           style={[
             styles.iconBox,
             {
-              backgroundColor: isActive ? `${accentColor}1E` : palette.surfaceMuted,
+              backgroundColor: device.isOn ? `${accentColor}20` : palette.surfaceMuted,
             },
           ]}>
           <Ionicons
-            name={
-              isLock && !device.isLocked
-                ? 'lock-open-outline'
-                : meta.icon
-            }
+            name={meta.icon}
             size={22}
-            color={isActive ? accentColor : palette.textMuted}
+            color={device.isOn ? accentColor : palette.textMuted}
           />
         </View>
 
@@ -96,197 +110,95 @@ export function DeviceCard({ device }: DeviceCardProps) {
           ) : null}
         </View>
 
-        {isLock ? (
-          <Pressable
-            onPress={() => toggleDevice(device.id)}
-            style={[
-              styles.lockButton,
-              {
-                backgroundColor: device.isLocked ? palette.successSoft : palette.warningSoft,
-              },
-            ]}>
-            <Text
-              style={[
-                styles.lockButtonText,
-                { color: device.isLocked ? palette.success : palette.warning },
-              ]}>
-              {device.isLocked ? 'Mở cửa' : 'Khóa ngay'}
-            </Text>
-          </Pressable>
-        ) : (
+        <View style={{ alignItems: 'flex-end', gap: 4 }}>
+          {isAutoControlled && <StatusBadge label="AUTO" tone="primary" />}
           <Switch
             value={device.isOn}
-            onValueChange={() => toggleDevice(device.id)}
+            onValueChange={handleToggle}
             trackColor={{ false: palette.border, true: `${accentColor}90` }}
             thumbColor={device.isOn ? accentColor : palette.surface}
           />
-        )}
+        </View>
       </View>
 
-      {device.type === 'light' && device.isOn && (
-        <View style={[styles.controlsBox, { borderTopColor: palette.border }]}>
-          <View style={styles.controlHeader}>
-            <Text style={[styles.controlLabel, { color: palette.textSecondary }]}>
-              Độ sáng
-            </Text>
-            <Text style={[styles.controlValue, { color: palette.text }]}>
-              {device.level ?? 80}%
-            </Text>
-          </View>
-          <View style={styles.chipRow}>
-            {[25, 50, 75, 100].map((val) => {
-              const selected = Math.abs((device.level ?? 80) - val) <= 12;
-              return (
-                <Pressable
-                  key={val}
-                  onPress={() => updateDevice(device.id, { level: val })}
-                  style={[
-                    styles.chip,
-                    {
-                      backgroundColor: selected ? palette.primary : palette.surfaceMuted,
-                    },
-                  ]}>
-                  <Text
-                    style={[
-                      styles.chipText,
-                      { color: selected ? palette.primaryText : palette.textSecondary },
-                    ]}>
-                    {val}%
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-          <View style={styles.chipRow}>
-            {LIGHT_TONES.map((tone) => {
-              const selected = device.lightTone === tone.id;
-              return (
-                <Pressable
-                  key={tone.id}
-                  onPress={() => updateDevice(device.id, { lightTone: tone.id })}
-                  style={[
-                    styles.chip,
-                    {
-                      backgroundColor: selected ? palette.warningSoft : palette.surfaceMuted,
-                      borderWidth: selected ? 1 : 0,
-                      borderColor: palette.warning,
-                    },
-                  ]}>
-                  <Text
-                    style={[
-                      styles.chipText,
-                      { color: selected ? palette.warning : palette.textSecondary },
-                    ]}>
-                    {tone.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
+      {/* Auto mode guard hint for Relay (Light) and Single LED (Fan simulation) */}
+      {isAutoControlled && (
+        <View style={[styles.autoBanner, { backgroundColor: palette.primarySoft }]}>
+          <Text style={[styles.autoBannerText, { color: palette.primary }]}>
+            {device.type === 'relay'
+              ? 'Đèn chiếu sáng Relay đang do ESP32 tự điều khiển theo HC-SR04.'
+              : 'LED mô phỏng quạt đang do ESP32 tự điều khiển theo nhiệt độ DHT11.'}
+          </Text>
+          <Pressable
+            onPress={() => setAutoMode(false)}
+            style={[styles.switchManualBtn, { backgroundColor: palette.primary }]}>
+            <Text style={styles.switchManualText}>Chuyển Manual</Text>
+          </Pressable>
         </View>
       )}
 
-      {device.type === 'ac' && device.isOn && (
+      {/* Relay 1-channel 5V (Lighting) */}
+      {device.type === 'relay' && !isAutoControlled && (
         <View style={[styles.controlsBox, { borderTopColor: palette.border }]}>
-          <View style={styles.stepperRow}>
-            <View>
-              <Text style={[styles.controlLabel, { color: palette.textSecondary }]}>
-                Nhiệt độ mục tiêu
-              </Text>
-              <Text style={[styles.tempReadout, { color: palette.cyan }]}>
-                {device.temperature ?? 23}°C
-              </Text>
-            </View>
-            <View style={styles.stepperActions}>
-              <Pressable
-                onPress={() =>
-                  updateDevice(device.id, {
-                    temperature: Math.max(16, (device.temperature ?? 23) - 1),
-                  })
-                }
-                style={[styles.stepBtn, { backgroundColor: palette.surfaceMuted }]}>
-                <Ionicons name="remove" size={18} color={palette.text} />
-              </Pressable>
-              <Pressable
-                onPress={() =>
-                  updateDevice(device.id, {
-                    temperature: Math.min(30, (device.temperature ?? 23) + 1),
-                  })
-                }
-                style={[styles.stepBtn, { backgroundColor: palette.surfaceMuted }]}>
-                <Ionicons name="add" size={18} color={palette.text} />
-              </Pressable>
-            </View>
-          </View>
-
-          <View style={styles.chipRow}>
-            {AC_MODES.map((mode) => {
-              const selected = device.acMode === mode.id;
-              return (
-                <Pressable
-                  key={mode.id}
-                  onPress={() => updateDevice(device.id, { acMode: mode.id })}
-                  style={[
-                    styles.chip,
-                    {
-                      backgroundColor: selected ? palette.cyanSoft : palette.surfaceMuted,
-                      borderWidth: selected ? 1 : 0,
-                      borderColor: palette.cyan,
-                    },
-                  ]}>
-                  <Text
-                    style={[
-                      styles.chipText,
-                      { color: selected ? palette.cyan : palette.textSecondary },
-                    ]}>
-                    {mode.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
+          <Text style={[styles.noteText, { color: palette.textSecondary }]}>
+            {device.isOn
+              ? 'Relay 5V (GPIO 26) đang ĐÓNG mạch bật hệ thống chiếu sáng (lux quy ước = 800).'
+              : 'Relay 5V (GPIO 26) đang NGẮT mạch tắt đèn chiếu sáng (lux quy ước = 0).'}
+          </Text>
         </View>
       )}
 
-      {device.type === 'curtain' && (
+      {/* Single LED (Simulated Fan Indicator) */}
+      {device.type === 'led' && (
+        <View style={[styles.controlsBox, { borderTopColor: palette.border }]}>
+          <Text style={[styles.noteText, { color: palette.textSecondary }]}>
+            Lưu ý phần cứng: LED đơn + trở 220Ω (GPIO 27) chỉ mô phỏng trạng thái bật/tắt của quạt,
+            không phải quạt điện công suất thực tế.
+          </Text>
+        </View>
+      )}
+
+      {/* RGB 4-pin LED color picker */}
+      {device.type === 'rgb' && (
         <View style={[styles.controlsBox, { borderTopColor: palette.border }]}>
           <View style={styles.controlHeader}>
             <Text style={[styles.controlLabel, { color: palette.textSecondary }]}>
-              Độ mở rèm tự động
+              Đèn LED RGB 4 chân (Dương: Chờ • Lá: RFID OK • Đỏ: Cảnh báo)
             </Text>
-            <Text style={[styles.controlValue, { color: palette.text }]}>
-              {device.level ?? 0}%
-            </Text>
+            <View
+              style={[
+                styles.colorPreviewDot,
+                {
+                  backgroundColor: device.rgbColor ?? '#3B82F6',
+                  borderColor: palette.border,
+                },
+              ]}
+            />
           </View>
-          <View style={styles.chipRow}>
-            {[
-              { label: 'Đóng kín', val: 0 },
-              { label: 'Mở 50%', val: 50 },
-              { label: 'Mở hết', val: 100 },
-            ].map((preset) => {
-              const selected = (device.level ?? 0) === preset.val;
+          <View style={styles.rgbGrid}>
+            {RGB_COLOR_PRESETS.map((preset) => {
+              const selected = device.rgbColor === preset.hex;
               return (
                 <Pressable
-                  key={preset.label}
-                  onPress={() =>
-                    updateDevice(device.id, {
-                      level: preset.val,
-                      isOn: preset.val > 0,
-                    })
-                  }
+                  key={preset.hex}
+                  onPress={() => handleUpdate({ rgbColor: preset.hex, isOn: true })}
                   style={[
-                    styles.chip,
+                    styles.rgbChip,
                     {
-                      backgroundColor: selected ? palette.purpleSoft : palette.surfaceMuted,
-                      borderWidth: selected ? 1 : 0,
-                      borderColor: palette.purple,
+                      backgroundColor: selected ? palette.primarySoft : palette.surfaceMuted,
+                      borderColor: selected ? palette.primary : palette.border,
                     },
                   ]}>
-                  <Text
+                  <View
                     style={[
-                      styles.chipText,
-                      { color: selected ? palette.purple : palette.textSecondary },
-                    ]}>
+                      styles.rgbDot,
+                      {
+                        backgroundColor: preset.hex,
+                        borderColor: palette.border,
+                      },
+                    ]}
+                  />
+                  <Text style={[styles.rgbText, { color: palette.text }]} numberOfLines={1}>
                     {preset.label}
                   </Text>
                 </Pressable>
@@ -296,20 +208,33 @@ export function DeviceCard({ device }: DeviceCardProps) {
         </View>
       )}
 
-      {device.type === 'purifier' && device.isOn && (
+      {/* Servo SG90 door presets */}
+      {device.type === 'servo' && (
         <View style={[styles.controlsBox, { borderTopColor: palette.border }]}>
           <View style={styles.controlHeader}>
             <Text style={[styles.controlLabel, { color: palette.textSecondary }]}>
-              Bụi mịn PM2.5: {device.pm25 ?? 12} µg/m³ (Rất sạch)
+              Cửa văn phòng Servo SG90 (Tự động đóng sau khi mở)
+            </Text>
+            <Text style={[styles.controlValue, { color: palette.success }]}>
+              {device.level ?? 0}°
             </Text>
           </View>
           <View style={styles.chipRow}>
-            {PURIFIER_SPEEDS.map((sp) => {
-              const selected = device.purifierSpeed === sp.id;
+            {[
+              { label: 'Đóng 0°', val: 0 },
+              { label: 'Mở 90°', val: 90 },
+            ].map((preset) => {
+              const selected = (device.level ?? 0) === preset.val;
               return (
                 <Pressable
-                  key={sp.id}
-                  onPress={() => updateDevice(device.id, { purifierSpeed: sp.id })}
+                  key={preset.label}
+                  onPress={() =>
+                    handleUpdate({
+                      level: preset.val,
+                      isOn: preset.val > 0,
+                      lastActivity: `Đặt góc ${preset.val}° từ app`,
+                    })
+                  }
                   style={[
                     styles.chip,
                     {
@@ -323,20 +248,77 @@ export function DeviceCard({ device }: DeviceCardProps) {
                       styles.chipText,
                       { color: selected ? palette.success : palette.textSecondary },
                     ]}>
-                    {sp.label}
+                    {preset.label}
                   </Text>
                 </Pressable>
               );
             })}
           </View>
+          {device.lastActivity ? (
+            <Text style={[styles.noteText, { color: palette.textMuted }]}>
+              Gần nhất: {device.lastActivity}
+            </Text>
+          ) : null}
         </View>
       )}
 
-      {isLock && device.lastActivity && (
+      {/* Buzzer quick beep / silence */}
+      {device.type === 'buzzer' && (
         <View style={[styles.controlsBox, { borderTopColor: palette.border }]}>
-          <Text style={[styles.lockLog, { color: palette.textMuted }]}>
-            Nhật ký: {device.lastActivity}
-          </Text>
+          <View style={styles.chipRow}>
+            <Pressable
+              onPress={() =>
+                handleUpdate({
+                  isOn: true,
+                  lastActivity: 'Phát còi kiểm tra từ app',
+                })
+              }
+              style={[styles.chip, { backgroundColor: palette.dangerSoft }]}>
+              <Text style={[styles.chipText, { color: palette.danger }]}>Bật còi kiểm tra</Text>
+            </Pressable>
+            <Pressable
+              onPress={() =>
+                handleUpdate({
+                  isOn: false,
+                  lastActivity: 'Đã tắt còi từ app',
+                })
+              }
+              style={[styles.chip, { backgroundColor: palette.surfaceMuted }]}>
+              <Text style={[styles.chipText, { color: palette.textSecondary }]}>Tắt còi ngay</Text>
+            </Pressable>
+          </View>
+        </View>
+      )}
+
+      {/* LCD 16x2 I2C live preview & message input */}
+      {device.type === 'lcd' && (
+        <View style={[styles.controlsBox, { borderTopColor: palette.border }]}>
+          <View style={styles.lcdScreen}>
+            <Text style={styles.lcdLine}>{zone?.lcdLine1 ?? 'T:--C H:--% AUTO'}</Text>
+            <Text style={styles.lcdLine}>{zone?.lcdLine2 ?? 'CHO KET NOI MQTT'}</Text>
+          </View>
+          <View style={styles.lcdInputRow}>
+            <TextInput
+              value={lcdDraft}
+              onChangeText={(t) => setLcdDraft(t.slice(0, 16))}
+              maxLength={16}
+              placeholder="Nội dung dòng 2 (tối đa 16 ký tự)"
+              placeholderTextColor={palette.textMuted}
+              style={[
+                styles.lcdInput,
+                {
+                  backgroundColor: palette.surfaceMuted,
+                  borderColor: palette.border,
+                  color: palette.text,
+                },
+              ]}
+            />
+            <Pressable
+              onPress={() => sendLcdMessage(lcdDraft)}
+              style={[styles.lcdSendBtn, { backgroundColor: palette.primary }]}>
+              <Text style={styles.lcdSendText}>Gửi LCD</Text>
+            </Pressable>
+          </View>
         </View>
       )}
     </Card>
@@ -344,14 +326,8 @@ export function DeviceCard({ device }: DeviceCardProps) {
 }
 
 const styles = StyleSheet.create({
-  card: {
-    gap: OfficeSpacing.md,
-  },
-  headerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: OfficeSpacing.md,
-  },
+  card: { gap: OfficeSpacing.md },
+  headerRow: { flexDirection: 'row', alignItems: 'center', gap: OfficeSpacing.md },
   iconBox: {
     width: 44,
     height: 44,
@@ -359,89 +335,80 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  titleCol: {
-    flex: 1,
-    gap: 2,
-  },
-  name: {
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  subtitle: {
-    fontSize: 12,
-    fontWeight: '500',
-  },
-  hwTag: {
-    fontSize: 11,
-    fontWeight: '700',
-    marginTop: 1,
-  },
-  lockButton: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: OfficeRadius.sm,
-  },
-  lockButtonText: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  controlsBox: {
-    borderTopWidth: 1,
-    paddingTop: OfficeSpacing.md,
-    gap: OfficeSpacing.sm,
-  },
-  controlHeader: {
+  titleCol: { flex: 1, gap: 2 },
+  name: { fontSize: 15, fontWeight: '700' },
+  subtitle: { fontSize: 12, fontWeight: '500' },
+  hwTag: { fontSize: 11, fontWeight: '700', marginTop: 1 },
+  autoBanner: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-  },
-  controlLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-  },
-  controlValue: {
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  stepperRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  tempReadout: {
-    fontSize: 22,
-    fontWeight: '800',
-    marginTop: 2,
-  },
-  stepperActions: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  stepBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: OfficeRadius.sm,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  chipRow: {
-    flexDirection: 'row',
     gap: 8,
-    flexWrap: 'wrap',
+    padding: 10,
+    borderRadius: OfficeRadius.md,
   },
+  autoBannerText: { flex: 1, fontSize: 11, fontWeight: '600', lineHeight: 16 },
+  switchManualBtn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: OfficeRadius.sm },
+  switchManualText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
+  controlsBox: { borderTopWidth: 1, paddingTop: OfficeSpacing.md, gap: OfficeSpacing.sm },
+  controlHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  controlLabel: { fontSize: 12, fontWeight: '600', flex: 1, paddingRight: 8 },
+  controlValue: { fontSize: 13, fontWeight: '700' },
+  chipRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
   chip: {
     flex: 1,
-    minWidth: 66,
-    paddingVertical: 7,
+    minWidth: 72,
+    paddingVertical: 8,
     paddingHorizontal: 8,
     borderRadius: OfficeRadius.sm,
     alignItems: 'center',
   },
-  chipText: {
-    fontSize: 12,
+  chipText: { fontSize: 12, fontWeight: '700' },
+  colorPreviewDot: { width: 18, height: 18, borderRadius: 9, borderWidth: 1 },
+  rgbGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  rgbChip: {
+    width: '48%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 7,
+    paddingHorizontal: 8,
+    borderRadius: OfficeRadius.sm,
+    borderWidth: 1,
+  },
+  rgbDot: { width: 12, height: 12, borderRadius: 6, borderWidth: 1 },
+  rgbText: { fontSize: 11, fontWeight: '700', flex: 1 },
+  noteText: { fontSize: 12, lineHeight: 18 },
+  safetyText: { fontSize: 12, fontWeight: '700', lineHeight: 18 },
+  lcdScreen: {
+    backgroundColor: '#0F4C81',
+    borderRadius: OfficeRadius.sm,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderWidth: 2,
+    borderColor: '#1E293B',
+    gap: 3,
+  },
+  lcdLine: {
+    color: '#E0F2FE',
+    fontFamily: 'monospace',
+    fontSize: 14,
     fontWeight: '700',
+    letterSpacing: 1.2,
   },
-  lockLog: {
-    fontSize: 12,
+  lcdInputRow: { flexDirection: 'row', gap: 8 },
+  lcdInput: {
+    flex: 1,
+    height: 40,
+    borderRadius: OfficeRadius.sm,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    fontSize: 13,
   },
+  lcdSendBtn: {
+    paddingHorizontal: 14,
+    borderRadius: OfficeRadius.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lcdSendText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
 });

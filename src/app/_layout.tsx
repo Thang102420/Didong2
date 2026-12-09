@@ -1,8 +1,8 @@
-import { DarkTheme, DefaultTheme, Slot, ThemeProvider } from 'expo-router';
+import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect } from 'react';
-import { Platform, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Platform, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { LoginScreen } from '@/components/login-screen';
@@ -50,20 +50,32 @@ function RootNavigator() {
         <View
           style={[
             styles.innerShell,
-            Platform.OS === 'web' && [
-              styles.webContainer,
-              { borderColor: palette.border },
-            ],
+            Platform.OS === 'web' && [styles.webContainer, { borderColor: palette.border }],
           ]}>
-          <Slot />
+          <Stack
+            screenOptions={{
+              headerShown: false,
+              animation: Platform.OS === 'android' ? 'slide_from_right' : 'default',
+            }}>
+            <Stack.Screen name="(tabs)" />
+            <Stack.Screen name="sensors" />
+            <Stack.Screen name="rfid" />
+            <Stack.Screen name="alerts" />
+            <Stack.Screen name="history" />
+          </Stack>
+
           {!isHydrated ? (
             <View
               style={[
                 StyleSheet.absoluteFill,
                 styles.gateOverlay,
-                { backgroundColor: palette.background },
-              ]}
-            />
+                styles.splashFallback,
+                { backgroundColor: palette.primary },
+              ]}>
+              <Text style={styles.splashBrand}>SmartOffice Hub</Text>
+              <Text style={styles.splashSub}>ESP32 DevKit V1 • MQTT Smart Office</Text>
+              <ActivityIndicator color="#FFFFFF" size="large" style={{ marginTop: 16 }} />
+            </View>
           ) : !state.isAuthenticated ? (
             <View
               style={[
@@ -106,5 +118,20 @@ const styles = StyleSheet.create({
   },
   gateOverlay: {
     zIndex: 50,
+  },
+  splashFallback: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  splashBrand: {
+    color: '#FFFFFF',
+    fontSize: 30,
+    fontWeight: '800',
+  },
+  splashSub: {
+    color: 'rgba(255,255,255,0.88)',
+    fontSize: 13,
+    marginTop: 6,
   },
 });

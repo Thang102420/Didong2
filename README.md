@@ -1,55 +1,74 @@
-# SmartOffice Hub — Ứng dụng Di động Hệ thống Văn phòng Thông minh
+# SmartOffice Hub — Hệ thống Văn phòng Thông minh (ESP32 DevKit V1 + MQTT + Expo React Native)
 
-Ứng dụng di động đa nền tảng (Android / iOS) xây dựng bằng **React Native + Expo SDK 58 + Expo Router**, điều khiển tập trung **1 Phòng Văn phòng Thông minh (P.301)** thông qua bo mạch **ESP32 & Cảm biến**, tối ưu chạy trực tiếp trên **Expo Go trên điện thoại**.
+Ứng dụng di động Android & Web kế thừa từ nền tảng **React Native (`0.88.1`) + Expo SDK 58 + Expo Router**, kết nối thời gian thực với **ESP32 DevKit V1** thông qua **Wi-Fi và MQTT Broker (`broker.hivemq.com`)**.
 
-## Tính năng chính
+## 1. Kiến trúc hệ thống
 
-1. **Đăng nhập & Phân quyền Demo (`src/components/login-screen.tsx`)**
-   - Hỗ trợ đăng nhập nhanh 1 chạm với vai trò **Nhân viên** hoặc **Quản lý tòa nhà (Admin)**.
-2. **Tổng quan & Chấm công QR (`src/app/(tabs)/index.tsx`)**
-   - Thẻ ra vào QR động (làm mới mỗi 30 giây), chấm công Check-in / Check-out, chuyển đổi chế độ làm việc tại văn phòng / từ xa.
-   - Theo dõi cảm biến môi trường thời gian thực theo từng tầng: Nhiệt độ, Độ ẩm, AQI, CO₂, công suất điện, mật độ hiện diện.
-   - Ngữ cảnh tự động 1 chạm (*Tập trung*, *Họp nhóm*, *Nghỉ trưa*, *Ra về*) đồng bộ trực tiếp tới các thiết bị IoT.
-3. **Điều khiển Thiết bị IoT & Mạch ESP32 (`src/app/(tabs)/devices.tsx`, `src/components/ui/esp32-panel.tsx`)**
-   - Tìm kiếm, lọc theo khu vực và loại thiết bị, hiển thị ánh xạ chân `GPIO` tương ứng trên từng bo mạch ESP32.
-   - Hỗ trợ **3 chế độ kết nối ESP32**: *Mô phỏng cảm biến*, *Wi-Fi LAN HTTP (`GET /api/status`, `POST /api/control`)* và *Real-time WebSocket (`ws://IP:81`)*.
-   - Đọc dữ liệu cảm biến **DHT22** (nhiệt độ/độ ẩm), **MQ-135** (CO₂/AQI), **BH1750** (ánh sáng Lux), **PIR HC-SR501** (chuyển động), **PZEM-004T** (công suất), kèm luật tự động hóa Cảm biến → GPIO và Console Log RX/TX trực tiếp.
-   - Đi kèm mã nguồn Arduino firmware chuẩn tại `firmware/esp32_smart_office/esp32_smart_office.ino` và hướng dẫn đấu nối tại `firmware/README.md`.
-4. **Đặt lịch phòng & Chỗ ngồi (`src/app/(tabs)/booking.tsx`)**
-   - Đặt lịch sử dụng Phòng Thông minh P.301 theo khung giờ, tùy chọn tự bật điều hòa/đèn trước 10 phút, check-in/hủy lịch.
-   - Sơ đồ 6 chỗ ngồi trong phòng trực quan để chọn hoặc trả vị trí làm việc.
-5. **Quản lý Năng lượng & Tối ưu AI (`src/app/(tabs)/energy.tsx`)**
-   - Hiển thị tải công suất tức thời, điểm hiệu suất xanh, biểu đồ cột tương tác theo ngày / tuần và phân bổ điện năng theo hệ thống.
-   - Gợi ý tối ưu hóa tự động bằng 1 chạm tác động trực tiếp lên thiết bị.
-6. **Tiện ích & Cá nhân (`src/app/(tabs)/profile.tsx`)**
-   - Đăng ký khách đến (Visitor Pass kèm mã QR), gửi báo cáo sự cố/bảo trì, chuyển đổi giao diện Sáng / Tối / Theo hệ thống, lưu trạng thái bền vững qua `AsyncStorage`.
+```text
+[11 Linh kiện Phần cứng]
+   (DHT11, HC-SR04, RC522, Potentiometer, Servo SG90, Relay 5V, LED đơn, RGB, Buzzer, LCD I2C)
+           │
+           ▼ GPIO / SPI / I2C / ADC
+   [ESP32 DevKit V1]  ──(LAN HTTP :80 dự phòng)──┐
+           │                                     │
+           ▼ Wi-Fi STA + PubSubClient (:1883)    │
+   [MQTT Broker: broker.hivemq.com]              │
+     ├─ smartoffice_vn_2026/telemetry  (ESP32 → App)
+     ├─ smartoffice_vn_2026/alert      (ESP32 → App)
+     └─ smartoffice_vn_2026/control    (App → ESP32)
+           │                                     │
+           ▼ MQTT over WebSocket (:8884 WSS / :8000 WS)
+   [Mobile App: Expo React Native (Android / Web)]
+     └─ Lưu cấu hình & lịch sử thực tế bằng AsyncStorage (không dùng Backend/DB ngoài)
+```
 
-## Cách chạy trên Expo Go bằng điện thoại
+## 2. Chức năng phần cứng chính thức (Đúng 11 thiết bị)
 
-1. Cài ứng dụng **Expo Go** trên điện thoại (Google Play / App Store).
-2. Đảm bảo điện thoại và máy tính kết nối **cùng mạng Wi-Fi** (hoặc dùng `--tunnel` nếu khác mạng).
-3. Chạy lệnh khởi động server:
+1. **ESP32 DevKit V1**: Kết nối Wi-Fi, giao tiếp MQTT, xử lý Auto/Manual và an toàn khẩn cấp tại chỗ.
+2. **LCD 16x2 I2C (`GPIO 21/22`)**: Hiển thị nhiệt độ, độ ẩm, Auto/Manual, trạng thái cửa/đèn/quạt, thông báo RFID và cảnh báo.
+3. **DHT11 (`GPIO 15`)**: Đo nhiệt độ và độ ẩm; hỗ trợ tự bật/tắt LED mô phỏng quạt ở Auto Mode.
+4. **HC-SR04 (`TRIG 16 / ECHO 17`)**: Đo khoảng cách, phát hiện người (`< 100cm`), hỗ trợ tự bật Relay chiếu sáng ở Auto Mode.
+5. **RFID RC522 (`SS 5 / RST 4`)**: Quét UID thẻ, mở Servo SG90 khi hợp lệ, từ chối và báo động khi thẻ lạ, gửi sự kiện lên Mobile App.
+6. **Potentiometer (`GPIO 34`)**: Đọc giá trị analog (`0–4095`) quy đổi `0–100%` để **điều chỉnh ngưỡng nhiệt độ bật LED đơn mô phỏng quạt** (`20°C–35°C`) trong chế độ Auto.
+7. **Servo SG90 (`GPIO 14`)**: Mô phỏng cửa văn phòng, mở khi RFID hợp lệ và tự đóng sau `5s`, hoặc đóng/mở từ Mobile App.
+8. **Module Relay 1 kênh 5V (`GPIO 26`)**: Điều khiển bật/tắt hệ thống **chiếu sáng** (`light`), hoạt động theo Auto/Manual.
+9. **LED đơn + 220Ω (`GPIO 27`)**: **Mô phỏng trạng thái quạt** (`fan`), *không phải quạt điện thực tế*.
+10. **LED RGB 4 chân + 3×220Ω (`GPIO 32/33/12`)**: Xanh dương = chờ/bình thường; Xanh lá = RFID hợp lệ; Đỏ = RFID lạ hoặc có cảnh báo.
+11. **Buzzer chủ động (`GPIO 25`)**: Báo truy cập RFID thành công/từ chối và cảnh báo an ninh.
+
+## 3. Các màn hình trên Mobile App (Light & Dark Mode)
+
+- **Splash & Login** (`src/app/_layout.tsx`, `src/components/login-screen.tsx`): Khởi động nhanh, đăng nhập và giữ phiên làm việc.
+- **Dashboard Tổng quan** (`src/app/(tabs)/index.tsx`): Cảm biến, thiết bị, Auto/Manual, trạng thái kết nối ESP32/MQTT, thời gian cập nhật gần nhất, cảnh báo quá hạn dữ liệu (>12s), biểu đồ T/H thực tế, LCD 16x2 preview và ngữ cảnh 1 chạm.
+- **Điều khiển Thiết bị & ESP32** (`src/app/(tabs)/devices.tsx`, `src/components/ui/device-card.tsx`, `src/components/ui/esp32-panel.tsx`): Chuyển đổi **Auto / Manual** (chặn xung đột lệnh Đèn/Quạt khi đang Auto), điều khiển Relay đèn, LED mô phỏng quạt, Servo cửa, RGB, Buzzer, LCD và cấu hình MQTT Broker / HTTP LAN.
+- **Màn hình Cảm biến** (`src/app/sensors.tsx`): Hiển thị chi tiết DHT11, Potentiometer (ngưỡng nhiệt độ quạt `20–35°C`), HC-SR04 (khoảng cách & phát hiện người) kèm đơn vị, trạng thái và thời gian cập nhật.
+- **Màn hình RFID** (`src/app/rfid.tsx`): Hiển thị UID gần nhất, kết quả xác thực, trạng thái Servo và lịch sử quét thẻ thực tế.
+- **Màn hình Cảnh báo** (`src/app/alerts.tsx`): Tập trung cảnh báo RFID lạ, an ninh ngoài giờ, mất kết nối ESP32/MQTT, lỗi cảm biến và nút đánh dấu đã xử lý.
+- **Màn hình Lịch sử** (`src/app/history.tsx`): Biểu đồ và danh sách lịch sử cảm biến/thiết bị/RFID/cảnh báo lưu bằng AsyncStorage, hỗ trợ lọc **Hôm nay / Tuần / Tháng** (không bịa dữ liệu lịch sử giả).
+- **Lịch phòng & Chỗ ngồi / Năng lượng / Cài đặt** (`src/app/(tabs)/booking.tsx`, `energy.tsx`, `profile.tsx`): Giữ nguyên các tiện ích văn phòng cũ, tích hợp trạng thái MQTT, thông tin ESP32 và đồng bộ Dark/Light Mode.
+
+## 4. Hướng dẫn cài đặt & chạy dự án
+
+### Chạy Mobile App (Android Expo Go & Web)
 
 ```bash
+npm install
 npm start
 ```
 
-Hoặc nếu mạng chặn kết nối LAN (ví dụ Wi-Fi trường học / công ty):
+- Quét mã QR bằng **Expo Go** trên điện thoại Android (chỉ cần kết nối Internet để giao tiếp qua `broker.hivemq.com`, hoặc cùng Wi-Fi LAN nếu dùng chế độ `Wi-Fi HTTP`).
+- Kiểm tra tĩnh: `npx tsc --noEmit` và `npm run lint`.
 
-```bash
-npx expo start --tunnel
-```
-
-4. Dùng ứng dụng **Expo Go** (Android) hoặc **Camera** (iPhone) để quét mã QR hiển thị trên terminal.
-
-## Điều khiển đồng bộ cả Điện thoại (Expo Go) và Web
-
-- **Mở giao diện Web**: Khi server đang chạy (`npm start`), bấm phím `w` trên terminal hoặc truy cập `http://localhost:8081` trên trình duyệt.
-- **Khi có mạch ESP32 thật**: Cả app Điện thoại và trình duyệt Web nhập cùng **IP LAN của ESP32** (cổng `80`), bật chế độ **Wi-Fi HTTP**. Khi một bên bật/tắt thiết bị, bên còn lại sẽ tự đồng bộ trạng thái từ ESP32.
-- **Khi test ĐT ↔ Web chưa cần mạch ESP32**: Chạy thêm bridge giả lập ESP32 trong một terminal mới:
+### Chạy Virtual ESP32 khi chưa cắm mạch thật
 
 ```bash
 npm run virtual-esp32
 ```
 
-Sau đó trên cả ĐT và Web vào **Thiết bị → ESP32 & Cảm biến → Cấu hình IP → Điền nhanh IP máy tính Virtual ESP32 (:8090)** và chuyển sang **Wi-Fi HTTP**.
+Script [virtual-esp32.js](file:///e:/LapTrinhDiDongg/DuAnCuoiKy/scripts/virtual-esp32.js) giả lập mạch ESP32 kết nối đồng thời **MQTT TCP `broker.hivemq.com:1883`** và **HTTP LAN `:8090`**.
+
+### Nạp Firmware ESP32 trong Arduino IDE
+
+Xem chi tiết sơ đồ đấu nối, thư viện và kiểm tra an toàn mạch tại [firmware/README.md](file:///e:/LapTrinhDiDongg/DuAnCuoiKy/firmware/README.md).
+
+> **Lưu ý bảo mật:** Broker công khai `broker.hivemq.com` không mã hóa tại cổng TCP `1883` chỉ phù hợp cho demo học tập; khi triển khai sản phẩm thực tế cần cấu hình Broker riêng với TLS, xác thực người dùng và phân quyền ACL theo topic.

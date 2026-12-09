@@ -1,152 +1,670 @@
 /*
- * SmartOffice Hub - ESP32 IoT Node Firmware (HTTP REST JSON API)
- * Phien ban danh cho 1 Phong Van phong Thong minh (ESP32-ROOM-01)
- * Tuong thich truc tiep voi App di dong Expo Go (che do Wi-Fi HTTP)
+ * SmartOffice Hub - ESP32 DevKit V1 Firmware (Arduino Core 2.x & 3.x)
+ * He thong Van phong Thong minh tich hop Wi-Fi, MQTT HiveMQ & HTTP LAN
  *
- * Phan cung ho tro:
- *  - DHT22 (Nhiet do & Do am)       -> GPIO 4
- *  - MQ-135 (Chat luong khi / CO2)  -> GPIO 34 (Analog ADC1)
- *  - PIR HC-SR501 (Chuyen dong)     -> GPIO 33
- *  - BH1750 (Anh sang Lux - I2C)    -> SDA GPIO 21, SCL GPIO 22
- *  - Relay 1: Den tran PWM / Relay  -> GPIO 26
- *  - Relay 2: Dieu hoa / Quat       -> GPIO 27
- *  - Relay 3: May loc khong khi     -> GPIO 25
- *  - Relay 4: Khoa cua dien tu      -> GPIO 13
- *  - Relay 5: May chieu phong hop   -> GPIO 32
- *  - Servo  : Rem cua tu dong       -> GPIO 14
+ * Danh sach chinh thuc dung 11 linh kien:
+ *  1. ESP32 DevKit V1
+ *  2. LCD 16x2 I2C (0x27 / 0x3F)    -> SDA: GPIO 21, SCL: GPIO 22
+ *  3. Cam bien DHT11               -> DATA: GPIO 15
+ *  4. Cam bien sieu am HC-SR04      -> TRIG: GPIO 16, ECHO: GPIO 17 (chia ap 5V->3.3V!)
+ *  5. RFID RC522 (SPI)              -> SS: GPIO 5, RST: GPIO 4, SCK:18, MOSI:23, MISO:19 (nguon 3.3V!)
+ *  6. Bien tro Potentiometer        -> OUT: GPIO 34 (ADC1 - chinh nguong nhiet do 20-35 C)
+ *  7. Dong co Servo SG90            -> SIG: GPIO 14 (PWM 50Hz - mo phong cua van phong, nguon 5V)
+ *  8. Module Relay 1 kenh 5V        -> IN: GPIO 26 (Dieu khien he thong chieu sang)
+ *  9. Den LED don (+ tro 220 Ohm)   -> GPIO 27 (MO PHONG trang thai quat)
+ * 10. Den LED RGB 4 chan (+3x220)   -> R: GPIO 32, G: GPIO 33, B: GPIO 12
+ * 11. Coi chip Buzzer chu dong      -> (+): GPIO 25
+ *
+ * Luu y quan trong:
+ *  - Bien tro (GPIO 34) dung de dieu chinh nguong nhiet do tu dong (20-35 C), KHONG phai cam bien gas.
+ *  - LED don (GPIO 27) chi MO PHONG trang thai hoat dong cua quat.
+ *  - Truong `lux` trong JSON Telemetry la gia tri quy uoc theo trang thai den Relay (800 / 0),
+ *    khong phai so do anh sang thuc te.
  */
 
 #include <WiFi.h>
 #include <WebServer.h>
+#include <PubSubClient.h>
 #include <Wire.h>
+#include <SPI.h>
 #include <DHT.h>
-#include <BH1750.h>
-#include <ESP32Servo.h>
 
-// ======== CAU HINH WI-FI ========
-const char* WIFI_SSID = "TEN_WIFI_CUA_BAN";
-const char* WIFI_PASS = "MAT_KHAU_WIFI";
-const char* NODE_ID   = "ESP32-ROOM-01";
-const char* FW_VER    = "v2.4.0-smartroom";
+#if __has_include(<MFRC522.h>)
+  #include <MFRC522.h>
+  #define HAS_MFRC522 1
+#else
+  #define HAS_MFRC522 0
+#endif
 
-// ======== KHAI BAO CHAN GPIO ========
-#define PIN_DHT       4
-#define DHT_TYPE      DHT22
-#define PIN_MQ135     34
-#define PIN_PIR       33
+// ======== CAU HINH WI-FI 2.4GHz (SUA HOAC GUI QUA SERIAL: WIFI:TenWiFi,MatKhau) ========
+String wifiSsid = "Lavender Coffee";
+String wifiPass = "lavendercamon";
+const char* NODE_ID = "ESP32-DEVKIT-V1";
+const char* FW_VER  = "v4.0.0-mqtt-smartoffice";
 
-#define PIN_LIGHT     26
-#define PIN_AC_RELAY  27
-#define PIN_PURIFIER  25
-#define PIN_LOCK      13
-#define PIN_PROJECTOR 32
-#define PIN_SERVO     14
+// ======== CAU HINH MQTT BROKER (GIU NGUYEN THEO HE THONG) ========
+const char* MQTT_BROKER          = "broker.hivemq.com";
+const int   MQTT_PORT            = 1883;
+const char* MQTT_TOPIC_TELEMETRY = "smartoffice_vn_2026/telemetry";
+const char* MQTT_TOPIC_CONTROL   = "smartoffice_vn_2026/control";
+const char* MQTT_TOPIC_ALERT     = "smartoffice_vn_2026/alert";
 
-// Neu Relay kich muc THAP (Active-LOW), doi thanh true
-#define RELAY_ACTIVE_LOW false
+// ======== DANH SACH MA THE RFID HOP LE ========
+const char* AUTHORIZED_UIDS[] = {
+  "A3:9F:12:C4",
+  "7B:41:E8:09"
+};
+const int NUM_AUTH_UIDS = 2;
 
-DHT dht(PIN_DHT, DHT_TYPE);
-BH1750 lightMeter;
-Servo curtainServo;
-WebServer server(80);
+// ======== KHAI BAO CHAN GPIO CO DINH ========
+#define PIN_DHT        15
+#define DHT_TYPE       DHT11   // Doi thanh DHT22 neu dung cam bien DHT22
 
-bool hasBH1750 = false;
-bool stateLight = true;
-bool stateAc = false;
-bool statePurifier = false;
-bool stateProjector = false;
-bool stateLocked = true;
-int lightLevel = 85;      // 0 - 100%
-int curtainLevel = 65;    // 0 - 100%
-int acTemp = 23;          // 16 - 30 C
+#define PIN_TRIG       16
+#define PIN_ECHO       17      // Luu y: chan ECHO 5V can mach chia ap xuong 3.3V!
+#define PIN_POT        34      // ADC1: chinh nguong nhiet do tu dong (20..35 C)
 
-float lastTemp = 24.0;
-float lastHum = 56.0;
-int lastCo2 = 460;
-int lastAqi = 28;
-int lastLux = 420;
-bool lastMotion = false;
-unsigned long lastSensorReadMs = 0;
+#define PIN_RFID_SS    5
+#define PIN_RFID_RST   4
 
-void writeRelay(int pin, bool on) {
-  int level = RELAY_ACTIVE_LOW ? (on ? LOW : HIGH) : (on ? HIGH : LOW);
-  digitalWrite(pin, level);
+#define PIN_LED        27      // LED don: MO PHONG trang thai quat
+#define PIN_RGB_R      32
+#define PIN_RGB_G      33
+#define PIN_RGB_B      12      // Luu y strapping pin MTDI khi khoi dong
+#define PIN_RELAY      26      // Relay 5V: dieu khien chieu sang
+#define PIN_SERVO      14      // Servo SG90: mo phong cua
+#define PIN_BUZZER     25      // Buzzer chu dong
+
+// Doi thanh true neu Relay kich muc THAP (Active-LOW) hoac RGB loai Common Anode
+#define RELAY_ACTIVE_LOW  false
+#define RGB_COMMON_ANODE  false
+
+// ======== NGUONG TU DONG HOA & AN TOAN ========
+const int   MOTION_ON_CM         = 100;    // Co nguoi khi khoang cach HC-SR04 < 100cm
+const int   MOTION_OFF_CM        = 120;    // Trong phong khi khoang cach > 120cm
+const unsigned long EMPTY_LIGHT_DELAY_MS  = 8000;  // Tre 8s khong nguoi moi tat den Auto
+const unsigned long DOOR_AUTO_CLOSE_MS    = 5000;  // Tu dong dong cua sau 5s mo RFID/App
+const unsigned long RFID_DEBOUNCE_MS      = 1500;  // Chong quet trung lap 1 the
+
+// ======== DRIVER LCD 16x2 I2C PCF8574 TICH HOP SAN ========
+uint8_t lcdAddr = 0x27;
+bool lcdFound = false;
+
+void lcdWriteExpander(uint8_t data) {
+  if (!lcdFound) return;
+  Wire.beginTransmission(lcdAddr);
+  Wire.write(data | 0x08);
+  Wire.endTransmission();
 }
 
-void addCorsHeaders() {
-  server.sendHeader("Access-Control-Allow-Origin", "*");
-  server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
-  server.sendHeader("Access-Control-Allow-Private-Network", "true");
+void lcdPulseEnable(uint8_t data) {
+  lcdWriteExpander(data | 0x04);
+  delayMicroseconds(1);
+  lcdWriteExpander(data & ~0x04);
+  delayMicroseconds(50);
 }
 
-void handleCorsPreflight() {
-  addCorsHeaders();
-  server.send(204, "text/plain", "");
+void lcdWriteNibble(uint8_t nibble, uint8_t mode) {
+  uint8_t val = (nibble & 0xF0) | mode;
+  lcdWriteExpander(val);
+  lcdPulseEnable(val);
 }
 
-void readAllSensors() {
-  float t = dht.readTemperature();
-  float h = dht.readHumidity();
-  if (!isnan(t) && t > -10 && t < 70) lastTemp = t;
-  if (!isnan(h) && h >= 0 && h <= 100) lastHum = h;
+void lcdSendByte(uint8_t value, uint8_t mode) {
+  lcdWriteNibble(value & 0xF0, mode);
+  lcdWriteNibble((value << 4) & 0xF0, mode);
+}
 
-  int mqRaw = analogRead(PIN_MQ135); // 0 - 4095
-  lastCo2 = map(constrain(mqRaw, 200, 3500), 200, 3500, 400, 1800);
-  lastAqi = constrain(lastCo2 / 14, 15, 300);
+void lcdCmd(uint8_t cmd) {
+  lcdSendByte(cmd, 0x00);
+}
 
-  lastMotion = digitalRead(PIN_PIR) == HIGH;
+void lcdChar(char c) {
+  lcdSendByte((uint8_t)c, 0x01);
+}
 
-  if (hasBH1750) {
-    float luxVal = lightMeter.readLightLevel();
-    if (luxVal >= 0) lastLux = (int)luxVal;
+void lcdInitNative() {
+  Wire.begin(21, 22);
+  uint8_t candidates[2] = { 0x27, 0x3F };
+  for (int i = 0; i < 2; i++) {
+    Wire.beginTransmission(candidates[i]);
+    if (Wire.endTransmission() == 0) {
+      lcdAddr = candidates[i];
+      lcdFound = true;
+      break;
+    }
+  }
+  if (!lcdFound) return;
+
+  delay(50);
+  lcdWriteNibble(0x30, 0);
+  delay(5);
+  lcdWriteNibble(0x30, 0);
+  delayMicroseconds(150);
+  lcdWriteNibble(0x30, 0);
+  lcdWriteNibble(0x20, 0);
+
+  lcdCmd(0x28);
+  lcdCmd(0x0C);
+  lcdCmd(0x06);
+  lcdCmd(0x01);
+  delay(2);
+}
+
+void lcdPrintLine(uint8_t row, const String& text) {
+  if (!lcdFound) return;
+  lcdCmd(row == 0 ? 0x80 : 0xC0);
+  for (int i = 0; i < 16; i++) {
+    char ch = i < (int)text.length() ? text.charAt(i) : ' ';
+    lcdChar(ch);
   }
 }
 
-void handleStatus() {
-  addCorsHeaders();
-  int powerWatts = (stateLight ? 120 : 0)
-    + (stateAc ? 1550 : 0)
-    + (statePurifier ? 45 : 0)
-    + (stateProjector ? 220 : 0)
-    + 12;
+// ======== PWM / SERVO SG90 HO TRO CA ESP32 CORE 2.x & 3.x ========
+void setupPwmChannels() {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcAttach(PIN_LED, 5000, 8);
+  ledcAttach(PIN_RGB_R, 5000, 8);
+  ledcAttach(PIN_RGB_G, 5000, 8);
+  ledcAttach(PIN_RGB_B, 5000, 8);
+  ledcAttach(PIN_SERVO, 50, 16);
+#else
+  ledcSetup(0, 5000, 8); ledcAttachPin(PIN_LED, 0);
+  ledcSetup(1, 5000, 8); ledcAttachPin(PIN_RGB_R, 1);
+  ledcSetup(2, 5000, 8); ledcAttachPin(PIN_RGB_G, 2);
+  ledcSetup(3, 5000, 8); ledcAttachPin(PIN_RGB_B, 3);
+  ledcSetup(4, 50, 16);  ledcAttachPin(PIN_SERVO, 4);
+#endif
+}
 
-  char json[520];
+void writePwm8(uint8_t pin, uint8_t ch, uint8_t val) {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+  (void)ch;
+  ledcWrite(pin, val);
+#else
+  (void)pin;
+  ledcWrite(ch, val);
+#endif
+}
+
+void writeServoAngle(int angle) {
+  int clamped = constrain(angle, 0, 180);
+  uint32_t duty = (uint32_t)map(clamped, 0, 180, 1638, 7864);
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcWrite(PIN_SERVO, duty);
+#else
+  ledcWrite(4, duty);
+#endif
+}
+
+// ======== DOI TUONG PHAN CUNG & MANG ========
+DHT dht(PIN_DHT, DHT_TYPE);
+DHT dht22Fallback(PIN_DHT, DHT22);
+bool dhtUse22Fallback = false;
+#if HAS_MFRC522
+MFRC522 rfid(PIN_RFID_SS, PIN_RFID_RST);
+#endif
+WebServer server(80);
+WiFiClient wifiClient;
+PubSubClient mqttClient(wifiClient);
+bool serverStarted = false;
+String mqttClientId = "";
+
+// ======== TRANG THAI HE THONG & THIET BI ========
+bool autoMode      = true;
+bool stateLight    = false;   // Relay GPIO 26 (he thong chieu sang)
+bool stateFan      = false;   // LED don GPIO 27 (mo phong quat)
+int  fanLedDutyPct = 100;     // Do sang LED mo phong quat (0-100%)
+bool stateDoor     = false;   // Servo SG90 GPIO 14 (true = mo 90 do, false = dong 0 do)
+int  servoAngle    = 0;
+bool stateRgb      = true;
+String rgbColor    = "#3B82F6"; // Xanh duong = cho / binh thuong
+bool stateBuzzer   = false;
+bool securityArmed = false;
+bool alarmActive   = false;   // Tong hop canh bao (xam nhap / the la)
+
+// ======== DU LIEU CAM BIEN ========
+float lastTemp       = 26.0;
+float lastHum        = 62.0;
+int   lastDistCm     = 60;
+bool  lastMotion     = true;
+int   lastPotPercent = 55;    // % goc xoay Bien tro (0..100%)
+int   potThresholdTemp = 28;  // Nguong nhiet do tu Bien tro (20..35 C)
+int   lastLuxConv    = 0;     // Quy uoc theo trang thai den Relay (800 khi bat, 0 khi tat)
+String lastRfidUid   = "A3:9F:12:C4";
+bool  lastRfidValid  = true;
+
+String lcdLine1       = "T:26C H:62% AUTO";
+String lcdLine2       = "C:DG D:OF Q:OF";
+String lcdCustomText  = "";
+
+// ======== TIMERS & ERROR COUNTERS ========
+unsigned long lastSensorMs          = 0;
+unsigned long lastTelemetryMs       = 0;
+unsigned long lastWifiRetryMs       = 0;
+unsigned long lastMqttRetryMs       = 0;
+unsigned long lastDiagLogMs         = 0;
+unsigned long buzzerOffAtMs         = 0;
+unsigned long doorAutoCloseAtMs     = 0;
+unsigned long lastPresenceMs        = 0;
+unsigned long statusBannerUntilMs   = 0;
+unsigned long rgbOverrideUntilMs    = 0;
+unsigned long lastSensorAlertMs     = 0;
+unsigned long lastRfidScanMs        = 0;
+
+bool wifiConnectPending = false;
+bool rfidHardwareOk     = false;
+byte rfidVersionByte    = 0x00;
+
+int dhtFailCount        = 0;
+int ultrasonicFailCount = 0;
+bool sensorFault        = false;
+bool dhtFaultAlertSent  = false;
+bool usFaultAlertSent   = false;
+
+// ======== HAM DIEU KHIEN PHAN CUNG ========
+void writeRelayLight(bool on) {
+  stateLight = on;
+  lastLuxConv = stateLight ? 800 : 0;
+  digitalWrite(PIN_RELAY, RELAY_ACTIVE_LOW ? (on ? LOW : HIGH) : (on ? HIGH : LOW));
+}
+
+void writeFanSimulatedLed(bool on) {
+  stateFan = on;
+  uint8_t pwm = stateFan ? (uint8_t)map(constrain(fanLedDutyPct, 10, 100), 0, 100, 0, 255) : 0;
+  writePwm8(PIN_LED, 0, pwm);
+}
+
+void writeDoorServo(bool openDoor, int customAngle = -1) {
+  if (customAngle >= 0 && customAngle <= 180) {
+    servoAngle = customAngle;
+    stateDoor = servoAngle > 10;
+  } else {
+    stateDoor = openDoor;
+    servoAngle = openDoor ? 90 : 0;
+  }
+  writeServoAngle(servoAngle);
+  if (stateDoor) {
+    doorAutoCloseAtMs = millis() + DOOR_AUTO_CLOSE_MS;
+  } else {
+    doorAutoCloseAtMs = 0;
+  }
+}
+
+void applyRgbHex(const String& hex, bool on) {
+  int r = 0, g = 0, b = 0;
+  if (on && hex.length() == 7 && hex.charAt(0) == '#') {
+    long rgbVal = strtol(hex.substring(1).c_str(), NULL, 16);
+    r = (rgbVal >> 16) & 0xFF;
+    g = (rgbVal >> 8) & 0xFF;
+    b = rgbVal & 0xFF;
+  }
+  if (RGB_COMMON_ANODE) {
+    r = 255 - r;
+    g = 255 - g;
+    b = 255 - b;
+  }
+  writePwm8(PIN_RGB_R, 1, (uint8_t)r);
+  writePwm8(PIN_RGB_G, 2, (uint8_t)g);
+  writePwm8(PIN_RGB_B, 3, (uint8_t)b);
+}
+
+void syncStatusLedRgb() {
+  if (alarmActive) {
+    rgbColor = "#EF4444"; // Do = Canh bao / the khong hop le
+    stateRgb = true;
+  } else if (millis() < rgbOverrideUntilMs) {
+    // Giu mau trang thai tam thoi (VD: Xanh la khi RFID hop le)
+    stateRgb = true;
+  } else {
+    rgbColor = "#0066FF"; // Xanh duong = cho / binh thuong
+    stateRgb = true;
+  }
+  applyRgbHex(rgbColor, stateRgb);
+}
+
+void beepShort(unsigned long durationMs) {
+  stateBuzzer = true;
+  digitalWrite(PIN_BUZZER, HIGH);
+  buzzerOffAtMs = millis() + durationMs;
+}
+
+void setBuzzerContinuous(bool on) {
+  stateBuzzer = on;
+  buzzerOffAtMs = 0;
+  digitalWrite(PIN_BUZZER, on ? HIGH : LOW);
+}
+
+void updateLcdScreen() {
+  char line1Buf[17];
   snprintf(
-    json,
-    sizeof(json),
-    "{\"nodeId\":\"%s\",\"firmwareVersion\":\"%s\",\"temperature\":%.1f,\"humidity\":%.0f,"
-    "\"aqi\":%d,\"co2\":%d,\"lux\":%d,\"motion\":%s,\"powerWatts\":%d,\"pm25\":12,"
-    "\"rssi\":%d,\"lightLevel\":%d,\"curtainLevel\":%d,\"acTemp\":%d,"
-    "\"relays\":{\"light\":%s,\"ac\":%s,\"purifier\":%s,\"projector\":%s,\"lock\":%s}}",
-    NODE_ID,
-    FW_VER,
+    line1Buf,
+    sizeof(line1Buf),
+    "T:%dC H:%d%% %s",
+    (int)round(lastTemp),
+    (int)round(lastHum),
+    autoMode ? "AUTO" : "MAN "
+  );
+  lcdLine1 = String(line1Buf);
+
+  if (millis() < statusBannerUntilMs && lcdLine2.length() > 0) {
+    // Giu thong bao tam thoi (RFID hoac canh bao dot nhap)
+  } else if (lcdCustomText.length() > 0) {
+    lcdLine2 = lcdCustomText.substring(0, 16);
+  } else {
+    char line2Buf[17];
+    snprintf(
+      line2Buf,
+      sizeof(line2Buf),
+      "C:%s D:%s Q:%s",
+      stateDoor ? "MO " : "DG ",
+      stateLight ? "ON " : "OF ",
+      stateFan ? "ON" : "OF"
+    );
+    lcdLine2 = String(line2Buf);
+  }
+
+  lcdPrintLine(0, lcdLine1);
+  lcdPrintLine(1, lcdLine2);
+}
+
+// ======== MQTT PUBLISH ========
+void publishTelemetry() {
+  if (!mqttClient.connected()) return;
+
+  String cleanLcd2 = lcdLine2;
+  cleanLcd2.replace("\"", "'");
+  String cleanLcd1 = lcdLine1;
+  cleanLcd1.replace("\"", "'");
+
+  char payload[460];
+  snprintf(
+    payload,
+    sizeof(payload),
+    "{\"temp\":%.1f,\"hum\":%.1f,\"pot\":%d,\"potTemp\":%d,\"lux\":%d,\"motion\":%s,"
+    "\"auto\":%s,\"light\":%s,\"fan\":%s,\"door\":%s,"
+    "\"dist\":%d,\"uid\":\"%s\",\"rfidValid\":%s,\"alarm\":%s,"
+    "\"security\":%s,\"sensorFault\":%s,\"lcd1\":\"%s\",\"lcd2\":\"%s\","
+    "\"rssi\":%d,\"nodeId\":\"%s\"}",
     lastTemp,
     lastHum,
-    lastAqi,
-    lastCo2,
-    lastLux,
+    lastPotPercent,
+    potThresholdTemp,
+    lastLuxConv,
     lastMotion ? "true" : "false",
-    powerWatts,
-    WiFi.RSSI(),
-    lightLevel,
-    curtainLevel,
-    acTemp,
+    autoMode ? "true" : "false",
     stateLight ? "true" : "false",
-    stateAc ? "true" : "false",
-    statePurifier ? "true" : "false",
-    stateProjector ? "true" : "false",
-    stateLocked ? "true" : "false"
+    stateFan ? "true" : "false",
+    stateDoor ? "true" : "false",
+    lastDistCm,
+    lastRfidUid.c_str(),
+    lastRfidValid ? "true" : "false",
+    alarmActive ? "true" : "false",
+    securityArmed ? "true" : "false",
+    sensorFault ? "true" : "false",
+    cleanLcd1.c_str(),
+    cleanLcd2.c_str(),
+    WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : -99,
+    NODE_ID
   );
 
-  server.send(200, "application/json", json);
+  mqttClient.publish(MQTT_TOPIC_TELEMETRY, payload);
+}
+
+void publishAlert(
+  const char* alertType,
+  const char* severity,
+  const char* message,
+  const char* extraUid = ""
+) {
+  if (!mqttClient.connected()) return;
+  char payload[400];
+  snprintf(
+    payload,
+    sizeof(payload),
+    "{\"type\":\"%s\",\"severity\":\"%s\",\"message\":\"%s\","
+    "\"uid\":\"%s\",\"valid\":%s,\"access\":\"%s\",\"door\":%s,"
+    "\"pot\":%d,\"potTemp\":%d,\"temp\":%.1f,"
+    "\"dist\":%d,\"device\":\"%s\",\"uptimeMs\":%lu}",
+    alertType,
+    severity,
+    message,
+    extraUid,
+    lastRfidValid ? "true" : "false",
+    lastRfidValid ? "granted" : "denied",
+    stateDoor ? "true" : "false",
+    lastPotPercent,
+    potThresholdTemp,
+    lastTemp,
+    lastDistCm,
+    NODE_ID,
+    millis()
+  );
+  mqttClient.publish(MQTT_TOPIC_ALERT, payload);
+}
+
+// ======== DOC CAM BIEN & AN TOAN / TU DONG HOA ========
+int readUltrasonicCm() {
+  digitalWrite(PIN_TRIG, LOW);
+  delayMicroseconds(2);
+  digitalWrite(PIN_TRIG, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(PIN_TRIG, LOW);
+  long duration = pulseIn(PIN_ECHO, HIGH, 25000);
+  if (duration <= 0) {
+    ultrasonicFailCount++;
+    return -1;
+  }
+  ultrasonicFailCount = 0;
+  int cm = (int)(duration * 0.034 / 2.0);
+  return constrain(cm, 2, 400);
+}
+
+void runLocalSafetyAndAutomation() {
+  unsigned long now = millis();
+
+  // 1. Che do Bao ve an ninh ngoai gio
+  if (securityArmed && lastMotion && lastDistCm < 90) {
+    if (!alarmActive) {
+      Serial.printf("[ALARM] Phat hien chuyen dong %dcm trong che do Bao ve!\n", lastDistCm);
+      publishAlert("intruder", "critical", "HC-SR04 phat hien nguoi trong che do Bao ve!");
+    }
+    alarmActive = true;
+    setBuzzerContinuous(true);
+    lcdLine2 = "CANH BAO DOTNHAP";
+    statusBannerUntilMs = now + 4000;
+    syncStatusLedRgb();
+  }
+
+  // 2. Tu dong hoa khi o AUTO MODE (khong chay khi dang bao dong xam nhap)
+  if (autoMode && !securityArmed) {
+    // HC-SR04 -> Relay 5V (He thong chieu sang)
+    if (lastMotion) {
+      lastPresenceMs = now;
+      if (!stateLight) {
+        writeRelayLight(true);
+        Serial.printf("[AUTO] HC-SR04=%dcm (<%dcm) -> Bat Relay Den (GPIO 26)\n", lastDistCm, MOTION_ON_CM);
+      }
+    } else if (lastDistCm > MOTION_OFF_CM && stateLight && (now - lastPresenceMs >= EMPTY_LIGHT_DELAY_MS)) {
+      writeRelayLight(false);
+      Serial.printf("[AUTO] Phong trong %dcm -> Tat Relay Den (GPIO 26)\n", lastDistCm);
+    }
+
+    // DHT11 + Nguong Bien tro GPIO 34 (20..35C) -> LED don GPIO 27 (Mo phong quat)
+    if (!stateFan && lastTemp >= (float)potThresholdTemp) {
+      writeFanSimulatedLed(true);
+      Serial.printf("[AUTO] DHT11=%.1fC >= Nguong %dC -> Bat LED mo phong quat (GPIO 27)\n", lastTemp, potThresholdTemp);
+    } else if (stateFan && lastTemp < ((float)potThresholdTemp - 1.5f)) {
+      writeFanSimulatedLed(false);
+      Serial.printf("[AUTO] DHT11=%.1fC < %.1fC -> Tat LED mo phong quat (GPIO 27)\n", lastTemp, (float)potThresholdTemp - 1.5f);
+    }
+  }
+
+  syncStatusLedRgb();
+}
+
+void readSensors() {
+  // Doc DHT11 (co fallback tu dong sang DHT22 neu dung cam bien trang DHT22)
+  float t = dhtUse22Fallback ? dht22Fallback.readTemperature(false, true) : dht.readTemperature(false, true);
+  float h = dhtUse22Fallback ? dht22Fallback.readHumidity(false) : dht.readHumidity(false);
+
+  if (isnan(t) || isnan(h) || t < 0 || t > 60 || h < 0 || h > 100) {
+    dhtFailCount++;
+    int pinLvl = digitalRead(PIN_DHT);
+    if (!dhtUse22Fallback && dhtFailCount == 3) {
+      delay(60);
+      float t22 = dht22Fallback.readTemperature(false, true);
+      float h22 = dht22Fallback.readHumidity(false);
+      if (!isnan(t22) && !isnan(h22) && t22 >= 10 && t22 <= 55 && h22 >= 15 && h22 <= 98) {
+        dhtUse22Fallback = true;
+        dhtFailCount = 0;
+        dhtFaultAlertSent = false;
+        lastTemp = t22;
+        lastHum = h22;
+        Serial.printf("[DHT] Phat hien cam bien loai DHT22 -> Tu dong doc T=%.1fC H=%.0f%%\n", t22, h22);
+      }
+    }
+    if (dhtFailCount > 0) {
+      if (dhtFailCount == 1 || dhtFailCount % 5 == 0) {
+        Serial.printf(
+          "[DHT] Loi doc cam bien (GPIO %d idle=%d)! Kiem tra DATA/VCC/GND hoac dien tro keo len 4.7k-10k\n",
+          PIN_DHT, pinLvl
+        );
+      }
+      if (dhtFailCount >= 3 && !dhtFaultAlertSent) {
+        dhtFaultAlertSent = true;
+        publishAlert(
+          "sensor_error",
+          "warning",
+          "Loi doc du lieu DHT11 (kiem tra chan DATA GPIO 15, nguon 3.3V hoac keo len 4.7k-10k)."
+        );
+      }
+    }
+  } else {
+    dhtFailCount = 0;
+    dhtFaultAlertSent = false;
+    lastTemp = t;
+    lastHum = h;
+  }
+
+  // Doc HC-SR04 co timeout an toan
+  int dist = readUltrasonicCm();
+  if (dist > 0) {
+    usFaultAlertSent = false;
+    lastDistCm = dist;
+    lastMotion = lastDistCm < MOTION_ON_CM;
+  } else {
+    if (ultrasonicFailCount == 1 || ultrasonicFailCount % 5 == 0) {
+      Serial.println("[HC-SR04] Timeout ECHO=0! Kiem tra TRIG=GPIO 16, ECHO=GPIO 17 va nguon 5V");
+    }
+    if (ultrasonicFailCount >= 5 && !usFaultAlertSent) {
+      usFaultAlertSent = true;
+      publishAlert("sensor_error", "warning", "HC-SR04 timeout qua 5 chu ky (kiem tra ECHO GPIO 17).");
+    }
+  }
+
+  sensorFault = (dhtFailCount >= 3 || ultrasonicFailCount >= 5);
+
+  // Doc Potentiometer (GPIO 34) - chinh nguong nhiet do 20..35 C
+  int sumPot = 0;
+  for (int i = 0; i < 4; i++) {
+    sumPot += analogRead(PIN_POT);
+  }
+  int potRaw = constrain(sumPot / 4, 0, 4095);
+  lastPotPercent = map(potRaw, 0, 4095, 0, 100);
+  potThresholdTemp = 20 + (lastPotPercent * 15) / 100;
+
+  runLocalSafetyAndAutomation();
+  updateLcdScreen();
+
+  if (millis() - lastDiagLogMs >= 4000) {
+    lastDiagLogMs = millis();
+    Serial.printf(
+      "[DIAG] T=%.1fC H=%.0f%% Dist=%dcm Pot=%d%%(Nguong:%dC) Auto=%d Light=%d FanLED=%d Door=%d RFID=%s(0x%02X)\n",
+      lastTemp, lastHum, lastDistCm, lastPotPercent, potThresholdTemp,
+      autoMode, stateLight, stateFan, stateDoor,
+      rfidHardwareOk ? "OK" : "ERR", rfidVersionByte
+    );
+  }
+}
+
+void checkRfidCard() {
+#if HAS_MFRC522
+  if (millis() - lastRfidScanMs < RFID_DEBOUNCE_MS) return;
+  if (!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) {
+    return;
+  }
+  lastRfidScanMs = millis();
+
+  String uidStr = "";
+  for (byte i = 0; i < rfid.uid.size; i++) {
+    if (i > 0) uidStr += ":";
+    if (rfid.uid.uidByte[i] < 0x10) uidStr += "0";
+    uidStr += String(rfid.uid.uidByte[i], HEX);
+  }
+  uidStr.toUpperCase();
+  lastRfidUid = uidStr;
+
+  bool matched = false;
+  for (int i = 0; i < NUM_AUTH_UIDS; i++) {
+    if (uidStr == String(AUTHORIZED_UIDS[i])) {
+      matched = true;
+      break;
+    }
+  }
+  lastRfidValid = matched;
+
+  Serial.printf("[RFID] UID=%s -> %s\n", uidStr.c_str(), matched ? "HOP LE" : "TU CHOI");
+
+  if (matched) {
+    securityArmed = false;
+    alarmActive = false;
+    setBuzzerContinuous(false);
+    writeDoorServo(true);
+    rgbColor = "#10B981"; // Xanh la = RFID hop le
+    rgbOverrideUntilMs = millis() + 3000;
+    applyRgbHex(rgbColor, true);
+    lcdLine2 = "MO CUA: HOP LE  ";
+    statusBannerUntilMs = millis() + 3000;
+    beepShort(150);
+    publishAlert("rfid", "info", "The RFID hop le - Da mo cua Servo SG90.", uidStr.c_str());
+  } else {
+    alarmActive = true;
+    rgbColor = "#EF4444"; // Do = RFID khong hop le
+    rgbOverrideUntilMs = millis() + 3000;
+    applyRgbHex(rgbColor, true);
+    lcdLine2 = "THE KHONG HOP LE";
+    statusBannerUntilMs = millis() + 3000;
+    beepShort(1500);
+    publishAlert("rfid", "danger", "Phat hien the RFID khong hop le - Tu choi mo cua!", uidStr.c_str());
+  }
+
+  updateLcdScreen();
+  publishTelemetry();
+  rfid.PICC_HaltA();
+  rfid.PCD_StopCrypto1();
+#endif
+}
+
+// ======== PARSER JSON AN TOAN ========
+bool isJsonEnvelope(const String& raw) {
+  String s = raw;
+  s.trim();
+  return s.startsWith("{") && s.endsWith("}");
+}
+
+bool hasJsonKey(const String& body, const char* key) {
+  String pattern = String("\"") + key + "\"";
+  int idx = body.indexOf(pattern);
+  if (idx < 0) return false;
+  return body.indexOf(':', idx + pattern.length()) >= 0;
 }
 
 bool extractJsonBool(const String& body, const char* key, bool fallback) {
   String pattern = String("\"") + key + "\"";
   int idx = body.indexOf(pattern);
   if (idx < 0) return fallback;
-  int colon = body.indexOf(':', idx);
+  int colon = body.indexOf(':', idx + pattern.length());
   if (colon < 0) return fallback;
   String tail = body.substring(colon + 1);
   tail.trim();
@@ -159,16 +677,237 @@ int extractJsonInt(const String& body, const char* key, int fallback) {
   String pattern = String("\"") + key + "\"";
   int idx = body.indexOf(pattern);
   if (idx < 0) return fallback;
-  int colon = body.indexOf(':', idx);
+  int colon = body.indexOf(':', idx + pattern.length());
   if (colon < 0) return fallback;
   String tail = body.substring(colon + 1);
   tail.trim();
   int endIdx = 0;
-  while (endIdx < (int)tail.length() && (isDigit(tail[endIdx]) || tail[endIdx] == '-')) {
+  while (endIdx < (int)tail.length() && (isDigit(tail[endIdx]) || (endIdx == 0 && tail[endIdx] == '-'))) {
     endIdx++;
   }
   if (endIdx == 0) return fallback;
   return tail.substring(0, endIdx).toInt();
+}
+
+String extractJsonString(const String& body, const char* key, const String& fallback) {
+  String pattern = String("\"") + key + "\"";
+  int idx = body.indexOf(pattern);
+  if (idx < 0) return fallback;
+  int colon = body.indexOf(':', idx + pattern.length());
+  if (colon < 0) return fallback;
+  int q1 = body.indexOf('"', colon + 1);
+  if (q1 < 0) return fallback;
+  int q2 = body.indexOf('"', q1 + 1);
+  if (q2 < 0) return fallback;
+  return body.substring(q1 + 1, q2);
+}
+
+// ======== XU LY LENH DIEU KHIEN CHUNG (MQTT & HTTP) ========
+void applyControlJson(const String& body, const char* sourceTag) {
+  if (!isJsonEnvelope(body)) {
+    Serial.printf("[%s] Bo qua JSON khong hop le\n", sourceTag);
+    return;
+  }
+
+  bool changed = false;
+
+  // 1. Chuyen che do Auto/Manual
+  if (hasJsonKey(body, "auto")) {
+    bool nextAuto = extractJsonBool(body, "auto", autoMode);
+    if (nextAuto != autoMode) {
+      autoMode = nextAuto;
+      changed = true;
+      Serial.printf("[%s] Chuyen che do -> %s\n", sourceTag, autoMode ? "AUTO" : "MANUAL");
+      if (autoMode) {
+        runLocalSafetyAndAutomation();
+      }
+    }
+  }
+
+  // 2. Dinh dang MQTT chuan (smartoffice_vn_2026/control): light, fan, door, lcd, security
+  if (hasJsonKey(body, "light")) {
+    bool nextLight = extractJsonBool(body, "light", stateLight);
+    if (!autoMode) {
+      writeRelayLight(nextLight);
+      changed = true;
+    } else {
+      Serial.printf("[%s] Bo qua lenh light vi dang o AUTO mode\n", sourceTag);
+    }
+  }
+
+  if (hasJsonKey(body, "fan")) {
+    bool nextFan = extractJsonBool(body, "fan", stateFan);
+    if (!autoMode) {
+      writeFanSimulatedLed(nextFan);
+      changed = true;
+    } else {
+      Serial.printf("[%s] Bo qua lenh fan vi dang o AUTO mode\n", sourceTag);
+    }
+  }
+
+  if (hasJsonKey(body, "door")) {
+    bool nextDoor = extractJsonBool(body, "door", stateDoor);
+    writeDoorServo(nextDoor);
+    changed = true;
+  }
+
+  if (hasJsonKey(body, "lcd")) {
+    String msg = extractJsonString(body, "lcd", "");
+    msg.trim();
+    lcdCustomText = msg.substring(0, 16);
+    changed = true;
+  }
+
+  if (hasJsonKey(body, "security")) {
+    securityArmed = extractJsonBool(body, "security", securityArmed);
+    if (!securityArmed) {
+      alarmActive = false;
+      setBuzzerContinuous(false);
+    }
+    changed = true;
+  }
+
+  // 3. Tuong thich nguoc format HTTP cu (deviceType / pin / state / value / color / text)
+  String devType = extractJsonString(body, "deviceType", "");
+  if (devType.length() > 0 || hasJsonKey(body, "pin")) {
+    int pin = extractJsonInt(body, "pin", -1);
+    bool nextState = extractJsonBool(body, "state", true);
+    int val = extractJsonInt(body, "value", -1);
+    String cmdMode = extractJsonString(body, "mode", "");
+
+    if (cmdMode == "security" || devType == "security") {
+      securityArmed = nextState;
+      if (!securityArmed) {
+        alarmActive = false;
+        setBuzzerContinuous(false);
+      }
+      changed = true;
+    } else if (devType == "relay" || pin == PIN_RELAY || devType == "light") {
+      autoMode = false;
+      writeRelayLight(nextState);
+      changed = true;
+    } else if (devType == "led" || pin == PIN_LED || devType == "fan") {
+      autoMode = false;
+      if (val > 0 && val <= 100) fanLedDutyPct = val;
+      writeFanSimulatedLed(nextState);
+      changed = true;
+    } else if (devType == "servo" || pin == PIN_SERVO || devType == "door") {
+      writeDoorServo(nextState, val);
+      changed = true;
+    } else if (devType == "buzzer" || pin == PIN_BUZZER) {
+      setBuzzerContinuous(nextState);
+      alarmActive = nextState;
+      changed = true;
+    } else if (devType == "rgb" || pin == PIN_RGB_R) {
+      stateRgb = nextState;
+      String col = extractJsonString(body, "color", "");
+      if (col.length() == 7) {
+        rgbColor = col;
+        rgbOverrideUntilMs = millis() + 4000;
+      }
+      applyRgbHex(rgbColor, stateRgb);
+      changed = true;
+    } else if (devType == "lcd" || pin == 21) {
+      String msg = extractJsonString(body, "text", "");
+      msg.trim();
+      lcdCustomText = msg.substring(0, 16);
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    updateLcdScreen();
+    publishTelemetry(); // Xac nhan trang thai thuc te sau khi nhan lenh
+  }
+}
+
+void mqttCallback(char* topic, byte* payload, unsigned int length) {
+  String msg = "";
+  msg.reserve(length + 1);
+  for (unsigned int i = 0; i < length; i++) {
+    msg += (char)payload[i];
+  }
+  Serial.printf("[MQTT RX] %s -> %s\n", topic, msg.c_str());
+  if (String(topic) == String(MQTT_TOPIC_CONTROL)) {
+    applyControlJson(msg, "MQTT");
+  }
+}
+
+void ensureMqttConnected() {
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (mqttClient.connected()) return;
+  if (millis() - lastMqttRetryMs < 10000) return;
+  lastMqttRetryMs = millis();
+
+  if (mqttClientId.length() == 0) {
+    uint32_t chipTail = (uint32_t)(ESP.getEfuseMac() & 0xFFFF);
+    mqttClientId = String("SmartOffice_ESP32_") + String(chipTail, HEX);
+  }
+
+  Serial.printf("[MQTT] Ket noi toi %s:%d (%s)... ", MQTT_BROKER, MQTT_PORT, mqttClientId.c_str());
+  if (mqttClient.connect(mqttClientId.c_str())) {
+    Serial.println("THANH CONG");
+    mqttClient.subscribe(MQTT_TOPIC_CONTROL);
+    publishTelemetry();
+  } else {
+    Serial.printf("THAT BAI (rc=%d)\n", mqttClient.state());
+  }
+}
+
+// ======== HTTP LAN SERVER (GIU NGUYEN TUONG THICH CHE DO HTTP) ========
+void addCorsHeaders() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+  server.sendHeader("Access-Control-Allow-Private-Network", "true");
+}
+
+void handleCorsPreflight() {
+  addCorsHeaders();
+  server.send(204, "text/plain", "");
+}
+
+void handleStatus() {
+  addCorsHeaders();
+  int powerWatts = (stateLight ? 60 : 0)
+    + (stateFan ? 35 : 0)
+    + (stateRgb ? 5 : 0)
+    + (stateDoor ? 8 : 0)
+    + (stateBuzzer ? 4 : 0)
+    + 4;
+
+  char json[820];
+  snprintf(
+    json,
+    sizeof(json),
+    "{\"nodeId\":\"%s\",\"firmwareVersion\":\"%s\","
+    "\"temp\":%.1f,\"hum\":%.1f,\"pot\":%d,\"potTemp\":%d,\"lux\":%d,\"motion\":%s,"
+    "\"auto\":%s,\"light\":%s,\"fan\":%s,\"door\":%s,"
+    "\"temperature\":%.1f,\"humidity\":%.0f,\"distanceCm\":%d,"
+    "\"potentiometerPercent\":%d,\"potThresholdTemp\":%d,\"lightPercent\":%d,"
+    "\"lastRfidUid\":\"%s\",\"lastRfidValid\":%s,\"securityArmed\":%s,"
+    "\"alarmActive\":%s,\"sensorFault\":%s,\"lcdLine1\":\"%s\",\"lcdLine2\":\"%s\","
+    "\"powerWatts\":%d,\"rssi\":%d,\"mqttConnected\":%s,"
+    "\"ledBrightness\":%d,\"rgbColor\":\"%s\",\"servoAngle\":%d,"
+    "\"relays\":{\"light\":%s,\"fan\":%s,\"relay\":%s,\"led\":%s,\"rgb\":%s,\"servo\":%s,\"buzzer\":%s}}",
+    NODE_ID, FW_VER,
+    lastTemp, lastHum, lastPotPercent, potThresholdTemp, lastLuxConv, lastMotion ? "true" : "false",
+    autoMode ? "true" : "false", stateLight ? "true" : "false", stateFan ? "true" : "false",
+    stateDoor ? "true" : "false",
+    lastTemp, lastHum, lastDistCm,
+    lastPotPercent, potThresholdTemp, stateLight ? 100 : 0,
+    lastRfidUid.c_str(), lastRfidValid ? "true" : "false", securityArmed ? "true" : "false",
+    alarmActive ? "true" : "false", sensorFault ? "true" : "false",
+    lcdLine1.c_str(), lcdLine2.c_str(),
+    powerWatts, WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : -99,
+    mqttClient.connected() ? "true" : "false",
+    fanLedDutyPct, rgbColor.c_str(), servoAngle,
+    stateLight ? "true" : "false", stateFan ? "true" : "false",
+    stateLight ? "true" : "false", stateFan ? "true" : "false",
+    stateRgb ? "true" : "false", stateDoor ? "true" : "false", stateBuzzer ? "true" : "false"
+  );
+
+  server.send(200, "application/json", json);
 }
 
 void handleControl() {
@@ -177,90 +916,218 @@ void handleControl() {
     server.send(204, "text/plain", "");
     return;
   }
-
   String body = server.arg("plain");
-  int pin = extractJsonInt(body, "pin", -1);
-  bool nextState = extractJsonBool(body, "state", true);
-  int val = extractJsonInt(body, "value", -1);
-
-  if (pin == PIN_LIGHT) {
-    stateLight = nextState;
-    if (val >= 0 && val <= 100) lightLevel = val;
-    writeRelay(PIN_LIGHT, stateLight);
-  } else if (pin == PIN_AC_RELAY) {
-    stateAc = nextState;
-    if (val >= 16 && val <= 30) acTemp = val;
-    writeRelay(PIN_AC_RELAY, stateAc);
-  } else if (pin == PIN_PURIFIER) {
-    statePurifier = nextState;
-    writeRelay(PIN_PURIFIER, statePurifier);
-  } else if (pin == PIN_PROJECTOR) {
-    stateProjector = nextState;
-    writeRelay(PIN_PROJECTOR, stateProjector);
-  } else if (pin == PIN_LOCK) {
-    stateLocked = nextState;
-    writeRelay(PIN_LOCK, !stateLocked);
-  } else if (pin == PIN_SERVO) {
-    if (val >= 0 && val <= 100) {
-      curtainLevel = val;
-    } else {
-      curtainLevel = nextState ? 100 : 0;
-    }
-    int angle = map(curtainLevel, 0, 100, 0, 180);
-    curtainServo.write(angle);
-  }
-
-  Serial.printf("[CTRL] pin=%d state=%s val=%d\n", pin, nextState ? "true" : "false", val);
+  applyControlJson(body, "HTTP");
   server.send(200, "application/json", "{\"ok\":true}");
 }
 
-void setup() {
-  Serial.begin(115200);
-  pinMode(PIN_PIR, INPUT);
-  pinMode(PIN_LIGHT, OUTPUT);
-  pinMode(PIN_AC_RELAY, OUTPUT);
-  pinMode(PIN_PURIFIER, OUTPUT);
-  pinMode(PIN_LOCK, OUTPUT);
-  pinMode(PIN_PROJECTOR, OUTPUT);
+// ======== WI-FI (NON-BLOCKING), TEST PHAN CUNG & SERIAL ========
+void runHardwareSelfTest(bool verbose) {
+  if (verbose) Serial.println("[TEST] Bat dau kiem tra LED don, RGB & Buzzer...");
 
-  writeRelay(PIN_LIGHT, stateLight);
-  writeRelay(PIN_AC_RELAY, stateAc);
-  writeRelay(PIN_PURIFIER, statePurifier);
-  writeRelay(PIN_PROJECTOR, stateProjector);
-  writeRelay(PIN_LOCK, !stateLocked);
+  // 1. Chop tat LED don (GPIO 27)
+  writePwm8(PIN_LED, 0, 255);
+  delay(250);
+  writeFanSimulatedLed(stateFan);
 
-  dht.begin();
-  Wire.begin(21, 22);
-  hasBH1750 = lightMeter.begin(BH1750::CONTINUOUS_HIGH_RES_MODE);
-  curtainServo.attach(PIN_SERVO);
-  curtainServo.write(map(curtainLevel, 0, 100, 0, 180));
+  // 2. Thu 3 mau RGB (Red -> Green -> Blue)
+  applyRgbHex("#FF0000", true); delay(200);
+  applyRgbHex("#00FF00", true); delay(200);
+  applyRgbHex("#0000FF", true); delay(200);
+  syncStatusLedRgb();
 
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  Serial.print("Dang ket noi WiFi");
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(400);
-    Serial.print(".");
+  // 3. Bip coi Buzzer chu dong (GPIO 25) ngan
+  digitalWrite(PIN_BUZZER, HIGH);
+  delay(120);
+  digitalWrite(PIN_BUZZER, LOW);
+
+  if (verbose) {
+    Serial.printf("[TEST] LCD=%s (0x%02X) | RFID=%s (VersionReg=0x%02X)\n",
+      lcdFound ? "OK" : "NOT_FOUND", lcdAddr,
+      rfidHardwareOk ? "OK" : "LOI_KET_NOI", rfidVersionByte);
+    Serial.println("[TEST] Neu coi khong keu khi TEST, go 'PASSIVE_TEST' de thu xung 2kHz (neu la coi thu dong).");
+  }
+}
+
+void onWiFiConnectedServices() {
+  Serial.println("\n[WIFI] Da ket noi!");
+  Serial.print("[WIFI] IP ESP32: ");
+  Serial.println(WiFi.localIP());
+  lcdLine2 = WiFi.localIP().toString().substring(0, 16);
+  statusBannerUntilMs = millis() + 3000;
+  updateLcdScreen();
+
+  if (!serverStarted) {
+    server.on("/api/status", HTTP_GET, handleStatus);
+    server.on("/api/status", HTTP_OPTIONS, handleCorsPreflight);
+    server.on("/api/control", HTTP_POST, handleControl);
+    server.on("/api/control", HTTP_OPTIONS, handleCorsPreflight);
+    server.begin();
+    serverStarted = true;
+    Serial.println("[HTTP] Server san sang tren cong 80");
   }
 
-  Serial.println("\nWiFi da ket noi!");
-  Serial.print("Dia chi IP ESP32 (nhap vao App Expo Go): ");
-  Serial.println(WiFi.localIP());
+  wifiClient.setTimeout(2);
+  mqttClient.setServer(MQTT_BROKER, MQTT_PORT);
+  mqttClient.setSocketTimeout(2);
+  mqttClient.setBufferSize(512);
+  mqttClient.setCallback(mqttCallback);
+}
 
-  server.on("/api/status", HTTP_GET, handleStatus);
-  server.on("/api/status", HTTP_OPTIONS, handleCorsPreflight);
-  server.on("/api/control", HTTP_POST, handleControl);
-  server.on("/api/control", HTTP_OPTIONS, handleCorsPreflight);
-  server.begin();
-  Serial.println("HTTP Server san sang tren cong 80");
+void startWiFiAndServer() {
+  if (wifiSsid == "TEN_WIFI_CUA_BAN") {
+    Serial.println("[WIFI] Chua doi WIFI_SSID/WIFI_PASS (van quet RFID/cam bien binh thuong). Gui Serial: WIFI:TenWiFi,MatKhau");
+    lcdLine2 = "CHUA CAI WI-FI  ";
+    updateLcdScreen();
+    wifiConnectPending = false;
+    return;
+  }
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+  wifiConnectPending = true;
+  Serial.printf("[WIFI] Dang ket noi nen toi '%s'...\n", wifiSsid.c_str());
+}
+
+void handleSerialCommands() {
+  if (!Serial.available()) return;
+  String line = Serial.readStringUntil('\n');
+  line.trim();
+  if (line.startsWith("WIFI:")) {
+    String rest = line.substring(5);
+    int comma = rest.indexOf(',');
+    if (comma > 0) {
+      wifiSsid = rest.substring(0, comma);
+      wifiPass = rest.substring(comma + 1);
+      wifiSsid.trim();
+      wifiPass.trim();
+      Serial.printf("[SERIAL] Cap nhat Wi-Fi: %s\n", wifiSsid.c_str());
+      WiFi.disconnect(true);
+      serverStarted = false;
+      startWiFiAndServer();
+    }
+  } else if (line == "TEST") {
+    runHardwareSelfTest(true);
+  } else if (line == "PASSIVE_TEST") {
+    Serial.println("[TEST] Phat xung tone 2kHz thu coi thu dong tren GPIO 25...");
+    tone(PIN_BUZZER, 2000, 300);
+  } else if (line == "IP" || line == "STATUS") {
+    Serial.printf(
+      "[INFO] WiFi=%d IP=%s MQTT=%d T=%.1f H=%.1f Pot=%d%%(%dC) Dist=%dcm Auto=%d Light=%d Fan=%d Door=%d RFID=%s(0x%02X)\n",
+      WiFi.status(), WiFi.localIP().toString().c_str(), mqttClient.connected(),
+      lastTemp, lastHum, lastPotPercent, potThresholdTemp, lastDistCm, autoMode, stateLight, stateFan, stateDoor,
+      rfidHardwareOk ? "OK" : "ERR", rfidVersionByte
+    );
+  }
+}
+
+// ======== SETUP & LOOP ========
+void setup() {
+  Serial.begin(115200);
+  delay(200);
+  Serial.println("\n=== KHOI DONG SMARTOFFICE ESP32 ===");
+
+  pinMode(PIN_TRIG, OUTPUT);
+  pinMode(PIN_ECHO, INPUT);
+  pinMode(PIN_RELAY, OUTPUT);
+  pinMode(PIN_BUZZER, OUTPUT);
+
+  setupPwmChannels();
+  writeRelayLight(false);
+  writeFanSimulatedLed(false);
+  digitalWrite(PIN_BUZZER, LOW);
+  writeDoorServo(false);
+  syncStatusLedRgb();
+
+  dht.begin();
+  dht22Fallback.begin();
+  lcdInitNative();
+  if (lcdFound) {
+    Serial.printf("[LCD] Tim thay LCD 16x2 I2C tai 0x%02X\n", lcdAddr);
+    lcdPrintLine(0, "SmartOffice P301");
+    lcdPrintLine(1, "Khoi dong...    ");
+  } else {
+    Serial.println("[LCD] Chua phat hien LCD I2C (kiem tra SDA=21, SCL=22, nguon 5V)");
+  }
+
+  SPI.begin(18, 19, 23, PIN_RFID_SS);
+#if HAS_MFRC522
+  delay(50);
+  rfid.PCD_Init();
+  rfid.PCD_SetAntennaGain(rfid.RxGain_max);
+  rfidVersionByte = rfid.PCD_ReadRegister(rfid.VersionReg);
+  rfidHardwareOk = (rfidVersionByte != 0x00 && rfidVersionByte != 0xFF);
+  if (rfidHardwareOk) {
+    Serial.printf("[RFID] MFRC522 san sang! Firmware VersionReg=0x%02X (SS=5, RST=4)\n", rfidVersionByte);
+  } else {
+    Serial.printf("[RFID] LOI: Khong giao tiep duoc MFRC522 (VersionReg=0x%02X)! Kiem tra day 3.3V, GND, SS=5, SCK=18, MOSI=23, MISO=19, RST=4\n", rfidVersionByte);
+  }
+#else
+  Serial.println("[RFID] Chua cai thu vien MFRC522 (cai trong Library Manager de doc the)");
+#endif
+
+  // Tu kiem tra nhanh LED don + LED RGB + Buzzer khi vua bat nguon
+  runHardwareSelfTest(true);
+
+  lastPresenceMs = millis();
+  startWiFiAndServer();
 }
 
 void loop() {
-  server.handleClient();
-
   unsigned long now = millis();
-  if (now - lastSensorReadMs >= 2000) {
-    lastSensorReadMs = now;
-    readAllSensors();
+
+  handleSerialCommands();
+  if (serverStarted) {
+    server.handleClient();
+  }
+
+  if (wifiSsid != "TEN_WIFI_CUA_BAN") {
+    if (WiFi.status() == WL_CONNECTED) {
+      if (wifiConnectPending) {
+        wifiConnectPending = false;
+        onWiFiConnectedServices();
+      }
+      ensureMqttConnected();
+      mqttClient.loop();
+    } else if (now - lastWifiRetryMs >= 15000) {
+      lastWifiRetryMs = now;
+      startWiFiAndServer();
+    }
+  }
+
+  checkRfidCard();
+
+  // Tu dong tat coi sau khoang beep ngan (khong tat neu dang bao dong xam nhap)
+  if (buzzerOffAtMs > 0 && now >= buzzerOffAtMs) {
+    buzzerOffAtMs = 0;
+    if (!(securityArmed && lastMotion)) {
+      stateBuzzer = false;
+      alarmActive = false;
+      digitalWrite(PIN_BUZZER, LOW);
+      syncStatusLedRgb();
+    }
+  }
+
+  // Tu dong dong cua Servo SG90 sau thoi gian cau hinh
+  if (doorAutoCloseAtMs > 0 && now >= doorAutoCloseAtMs) {
+    doorAutoCloseAtMs = 0;
+    if (stateDoor) {
+      writeDoorServo(false);
+      updateLcdScreen();
+      publishTelemetry();
+      Serial.println("[DOOR] Het thoi gian cho -> Tu dong dong cua Servo SG90 (0 do)");
+    }
+  }
+
+  // Doc cam bien & chay logic tu dong moi 2.5s (tranh trung moc MIN_INTERVAL 2000ms cua DHT)
+  if (now - lastSensorMs >= 2500) {
+    lastSensorMs = now;
+    readSensors();
+  }
+
+  // Gui MQTT Telemetry dinh ky moi 2.5s
+  if (mqttClient.connected() && (now - lastTelemetryMs >= 2500)) {
+    lastTelemetryMs = now;
+    publishTelemetry();
   }
 }

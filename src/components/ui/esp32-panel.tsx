@@ -21,20 +21,32 @@ import { StatusBadge } from './badge';
 import { Card } from './card';
 
 const MODE_OPTIONS: { id: IoTConnectionMode; label: string; desc: string }[] = [
-  { id: 'simulation', label: 'Mô phỏng', desc: 'Tự sinh dữ liệu DHT22, MQ-135, PIR' },
-  { id: 'http', label: 'Wi-Fi HTTP', desc: 'Gọi REST GET /api/status trực tiếp' },
+  { id: 'mqtt', label: 'MQTT HiveMQ', desc: 'Nhận Telemetry/Alert & điều khiển thời gian thực qua HiveMQ' },
+  { id: 'http', label: 'Wi-Fi HTTP', desc: 'Gọi REST GET /api/status trực tiếp tới IP ESP32' },
   { id: 'websocket', label: 'WebSocket', desc: 'Stream JSON thời gian thực ws://IP:81' },
+  { id: 'simulation', label: 'Mô phỏng', desc: 'Tạo dữ liệu thử nghiệm không cần mạch ESP32' },
 ];
 
-const SENSOR_PRESETS = ['DHT22', 'MQ-135', 'BH1750', 'PIR HC-SR501', 'PZEM-004T', 'RC522 RFID'];
+const SENSOR_PRESETS = [
+  'DHT11 (GPIO 15)',
+  'HC-SR04 (TRIG 16 / ECHO 17)',
+  'RFID RC522 (SS 5 / RST 4)',
+  'Biến trở ngưỡng nhiệt (GPIO 34)',
+  'LCD 16x2 I2C (21/22)',
+];
 
 export function Esp32Panel() {
   const {
     state,
     palette,
     telemetryLogs,
+    mqttStatus,
+    mqttError,
+    hasLiveData,
     setConnectionMode,
     setPollingIntervalSec,
+    updateMqttConfig,
+    reconnectMqtt,
     testEsp32Node,
     syncAllEsp32Nodes,
     updateEsp32Node,
@@ -45,6 +57,11 @@ export function Esp32Panel() {
     triggerHaptic,
   } = useOffice();
 
+  const [mqttModalVisible, setMqttModalVisible] = useState(false);
+  const [mqttHostDraft, setMqttHostDraft] = useState(state.mqttConfig.brokerHost);
+  const [mqttPortDraft, setMqttPortDraft] = useState(String(state.mqttConfig.wsPort));
+  const [mqttUseTlsDraft, setMqttUseTlsDraft] = useState(state.mqttConfig.useTls);
+
   const [testingNodeId, setTestingNodeId] = useState<string | null>(null);
   const [editingNode, setEditingNode] = useState<Esp32Node | null>(null);
   const [editIp, setEditIp] = useState('');
@@ -53,10 +70,10 @@ export function Esp32Panel() {
   const [editPath, setEditPath] = useState('/api/status');
 
   const [addVisible, setAddVisible] = useState(false);
-  const [newName, setNewName] = useState('ESP32-ROOM-02');
-  const [newBoard, setNewBoard] = useState('ESP32-WROOM-32');
+  const [newName, setNewName] = useState('ESP32-DEVKIT-02');
+  const [newBoard, setNewBoard] = useState('ESP32 DevKit V1');
   const [newIp, setNewIp] = useState('192.168.1.102');
-  const [newSensors, setNewSensors] = useState<string[]>(['DHT22', 'PIR HC-SR501']);
+  const [newSensors, setNewSensors] = useState<string[]>(['DHT11 (GPIO 15)', 'HC-SR04 (16/17)']);
 
   const handleTestNode = async (node: Esp32Node) => {
     setTestingNodeId(node.id);
@@ -135,6 +152,8 @@ export function Esp32Panel() {
     setAddVisible(false);
   };
 
+  const zone = state.zones[0];
+
   return (
     <ScrollView
       contentContainerStyle={styles.scrollContent}
@@ -142,9 +161,9 @@ export function Esp32Panel() {
       {/* Connection Mode Card */}
       <Card style={styles.sectionCard}>
         <View style={styles.rowBetween}>
-          <View>
+          <View style={{ flex: 1 }}>
             <Text style={[styles.sectionTitle, { color: palette.text }]}>
-              Giao thức kết nối ESP32
+              Giao thức kết nối ESP32 DevKit V1
             </Text>
             <Text style={[styles.subText, { color: palette.textMuted }]}>
               {MODE_OPTIONS.find((m) => m.id === state.connectionMode)?.desc}
@@ -154,11 +173,21 @@ export function Esp32Panel() {
             label={
               state.connectionMode === 'simulation'
                 ? 'DEMO'
-                : state.connectionMode === 'http'
-                  ? 'LAN HTTP'
-                  : 'WS LIVE'
+                : state.connectionMode === 'mqtt'
+                  ? mqttStatus === 'connected'
+                    ? 'MQTT LIVE'
+                    : mqttStatus.toUpperCase()
+                  : state.connectionMode === 'http'
+                    ? 'LAN HTTP'
+                    : 'WS LIVE'
             }
-            tone={state.connectionMode === 'simulation' ? 'primary' : 'success'}
+            tone={
+              state.connectionMode === 'simulation'
+                ? 'primary'
+                : state.connectionMode === 'mqtt' && mqttStatus !== 'connected'
+                  ? 'warning'
+                  : 'success'
+            }
           />
         </View>
 
@@ -187,12 +216,68 @@ export function Esp32Panel() {
           })}
         </View>
 
+        {/* MQTT Broker Info Card when MQTT mode selected */}
+        {state.connectionMode === 'mqtt' && (
+          <View
+            style={[
+              styles.endpointBox,
+              { backgroundColor: palette.surfaceMuted, borderColor: palette.border },
+            ]}>
+            <View style={styles.rowBetween}>
+              <Text style={[styles.endpointText, { color: palette.text }]}>
+                Broker: {state.mqttConfig.brokerHost} (ESP32 :{state.mqttConfig.tcpPort} • App WS :{state.mqttConfig.wsPort})
+              </Text>
+              <StatusBadge
+                label={
+                  mqttStatus === 'connected'
+                    ? 'Đã kết nối'
+                    : mqttStatus === 'connecting'
+                      ? 'Đang kết nối'
+                      : 'Ngắt kết nối'
+                }
+                tone={
+                  mqttStatus === 'connected'
+                    ? 'success'
+                    : mqttStatus === 'connecting'
+                      ? 'warning'
+                      : 'danger'
+                }
+              />
+            </View>
+            <Text style={[styles.syncTime, { color: palette.textMuted }]}>
+              TX: {state.mqttConfig.controlTopic} • RX: {state.mqttConfig.telemetryTopic}, {state.mqttConfig.alertTopic}
+            </Text>
+            {mqttError ? (
+              <Text style={[styles.errorLine, { color: palette.danger }]}>{mqttError}</Text>
+            ) : null}
+            <View style={[styles.nodeActions, { marginTop: 6 }]}>
+              <Pressable
+                onPress={() => {
+                  setMqttHostDraft(state.mqttConfig.brokerHost);
+                  setMqttPortDraft(String(state.mqttConfig.wsPort));
+                  setMqttUseTlsDraft(state.mqttConfig.useTls);
+                  setMqttModalVisible(true);
+                }}
+                style={[styles.nodeBtnGhost, { backgroundColor: palette.surface }]}>
+                <Ionicons name="options-outline" size={14} color={palette.text} />
+                <Text style={[styles.nodeBtnGhostText, { color: palette.text }]}>Cấu hình Broker</Text>
+              </Pressable>
+              <Pressable
+                onPress={reconnectMqtt}
+                style={[styles.nodeBtnPrimary, { backgroundColor: palette.primary }]}>
+                <Ionicons name="refresh-outline" size={14} color="#FFFFFF" />
+                <Text style={styles.nodeBtnPrimaryText}>Kết nối lại MQTT</Text>
+              </Pressable>
+            </View>
+          </View>
+        )}
+
         <View style={styles.rowBetween}>
           <Text style={[styles.smallLabel, { color: palette.textSecondary }]}>
             Chu kỳ đọc cảm biến: {state.pollingIntervalSec}s
           </Text>
           <View style={styles.intervalRow}>
-            {[2, 4, 10].map((sec) => {
+            {[2, 3, 5].map((sec) => {
               const active = state.pollingIntervalSec === sec;
               return (
                 <Pressable
@@ -227,7 +312,7 @@ export function Esp32Panel() {
       {/* ESP32 Nodes List */}
       <View style={styles.rowBetween}>
         <Text style={[styles.sectionTitle, { color: palette.text }]}>
-          Các bo mạch ESP32 ({state.esp32Nodes.length})
+          Bo mạch ESP32 ({state.esp32Nodes.length})
         </Text>
         <Pressable
           onPress={() => setAddVisible(true)}
@@ -306,63 +391,64 @@ export function Esp32Panel() {
               ) : null}
             </View>
 
-            {/* Sensor Readings Grid */}
+            {/* Hardware Sensor Readings Grid */}
             <View style={styles.readingsGrid}>
               <View style={[styles.readingCell, { backgroundColor: palette.surfaceMuted }]}>
                 <Text style={[styles.readingVal, { color: palette.warning }]}>
-                  {node.latestReading.temperature}°C
+                  {hasLiveData ? `${node.latestReading.temperature}°C` : '--'}
                 </Text>
-                <Text style={[styles.readingLbl, { color: palette.textMuted }]}>DHT22</Text>
+                <Text style={[styles.readingLbl, { color: palette.textMuted }]}>DHT11 T</Text>
               </View>
               <View style={[styles.readingCell, { backgroundColor: palette.surfaceMuted }]}>
                 <Text style={[styles.readingVal, { color: palette.cyan }]}>
-                  {node.latestReading.humidity}%
+                  {hasLiveData ? `${node.latestReading.humidity}%` : '--'}
                 </Text>
-                <Text style={[styles.readingLbl, { color: palette.textMuted }]}>Độ ẩm</Text>
+                <Text style={[styles.readingLbl, { color: palette.textMuted }]}>DHT11 H</Text>
               </View>
               <View style={[styles.readingCell, { backgroundColor: palette.surfaceMuted }]}>
                 <Text style={[styles.readingVal, { color: palette.success }]}>
-                  {node.latestReading.co2Ppm}
+                  {hasLiveData ? `${node.latestReading.distanceCm} cm` : '--'}
                 </Text>
-                <Text style={[styles.readingLbl, { color: palette.textMuted }]}>CO₂ ppm</Text>
+                <Text style={[styles.readingLbl, { color: palette.textMuted }]}>HC-SR04</Text>
               </View>
               <View style={[styles.readingCell, { backgroundColor: palette.surfaceMuted }]}>
                 <Text style={[styles.readingVal, { color: palette.purple }]}>
-                  {node.latestReading.lux}
+                  {hasLiveData ? `${node.latestReading.potThresholdTemp}°C` : '--'}
                 </Text>
-                <Text style={[styles.readingLbl, { color: palette.textMuted }]}>BH1750 Lux</Text>
+                <Text style={[styles.readingLbl, { color: palette.textMuted }]}>
+                  Ngưỡng ({hasLiveData ? `${node.latestReading.potentiometerPercent}%` : '--'})
+                </Text>
               </View>
             </View>
 
             <View style={styles.sensorTagsRow}>
+              <View style={[styles.motionTag, { backgroundColor: palette.warningSoft }]}>
+                <Ionicons name="sunny-outline" size={13} color={palette.warning} />
+                <Text style={[styles.motionTagText, { color: palette.warning }]}>
+                  Lux quy ước: {hasLiveData ? node.latestReading.luxValue : '--'}
+                </Text>
+              </View>
               <View
                 style={[
                   styles.motionTag,
                   {
-                    backgroundColor: node.latestReading.motionDetected
+                    backgroundColor: zone?.lastRfidValid
                       ? palette.successSoft
-                      : palette.surfaceMuted,
+                      : palette.dangerSoft,
                   },
                 ]}>
                 <Ionicons
-                  name="walk-outline"
+                  name="card-outline"
                   size={13}
-                  color={
-                    node.latestReading.motionDetected
-                      ? palette.success
-                      : palette.textMuted
-                  }
+                  color={zone?.lastRfidValid ? palette.success : palette.danger}
                 />
                 <Text
                   style={[
                     styles.motionTagText,
-                    {
-                      color: node.latestReading.motionDetected
-                        ? palette.success
-                        : palette.textMuted,
-                    },
+                    { color: zone?.lastRfidValid ? palette.success : palette.danger },
                   ]}>
-                  PIR: {node.latestReading.motionDetected ? 'Có người' : 'Trống'}
+                  RFID: {node.latestReading.lastRfidUid} (
+                  {zone?.lastRfidValid ? 'Hợp lệ' : 'Từ chối'})
                 </Text>
               </View>
 
@@ -402,42 +488,54 @@ export function Esp32Panel() {
       })}
 
       {/* Hardware Automation Rules */}
-      <View style={styles.rowBetween}>
-        <Text style={[styles.sectionTitle, { color: palette.text }]}>
-          Luật tự động hóa Cảm biến → GPIO
-        </Text>
-      </View>
+      <Text style={[styles.sectionTitle, { color: palette.text }]}>
+        Tự động hóa Cảm biến → Linh kiện
+      </Text>
 
       <Card style={styles.sectionCard}>
         <Text style={[styles.subText, { color: palette.textMuted }]}>
-          Mô phỏng nhanh dữ liệu cảm biến vượt ngưỡng để kiểm tra phản hồi phần cứng:
+          Bấm mô phỏng nhanh dữ liệu cảm biến để kiểm tra phản hồi của Relay, LED, Servo & Buzzer:
         </Text>
         <View style={styles.spikeRow}>
           <Pressable
             onPress={() => simulateSensorSpike('heat')}
             style={[styles.spikeBtn, { backgroundColor: palette.warningSoft }]}>
             <Text style={[styles.spikeText, { color: palette.warning }]}>
-              Nóng 30.4°C
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={() => simulateSensorSpike('co2')}
-            style={[styles.spikeBtn, { backgroundColor: palette.dangerSoft }]}>
-            <Text style={[styles.spikeText, { color: palette.danger }]}>
-              CO₂ 1180ppm
+              DHT11 31°C
             </Text>
           </Pressable>
           <Pressable
             onPress={() => simulateSensorSpike('empty')}
+            style={[styles.spikeBtn, { backgroundColor: palette.cyanSoft }]}>
+            <Text style={[styles.spikeText, { color: palette.cyan }]}>
+              HC-SR04 185cm
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => simulateSensorSpike('rfid_ok')}
+            style={[styles.spikeBtn, { backgroundColor: palette.successSoft }]}>
+            <Text style={[styles.spikeText, { color: palette.success }]}>
+              Quẹt RFID Đúng
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => simulateSensorSpike('rfid_bad')}
+            style={[styles.spikeBtn, { backgroundColor: palette.dangerSoft }]}>
+            <Text style={[styles.spikeText, { color: palette.danger }]}>
+              Quẹt RFID Lạ
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => simulateSensorSpike('intruder')}
             style={[styles.spikeBtn, { backgroundColor: palette.purpleSoft }]}>
             <Text style={[styles.spikeText, { color: palette.purple }]}>
-              PIR = 0
+              Đột nhập 35cm
             </Text>
           </Pressable>
           <Pressable
             onPress={() => simulateSensorSpike('normal')}
-            style={[styles.spikeBtn, { backgroundColor: palette.successSoft }]}>
-            <Text style={[styles.spikeText, { color: palette.success }]}>
+            style={[styles.spikeBtn, { backgroundColor: palette.surfaceMuted }]}>
+            <Text style={[styles.spikeText, { color: palette.textSecondary }]}>
               Bình thường
             </Text>
           </Pressable>
@@ -650,7 +748,7 @@ export function Esp32Panel() {
             <TextInput
               value={newName}
               onChangeText={setNewName}
-              placeholder="Tên Node (VD: ESP32-NODE-04)"
+              placeholder="Tên Node (VD: ESP32-DEVKIT-02)"
               placeholderTextColor={palette.textMuted}
               style={[
                 styles.input,
@@ -666,7 +764,7 @@ export function Esp32Panel() {
               <TextInput
                 value={newBoard}
                 onChangeText={setNewBoard}
-                placeholder="ESP32-WROOM-32"
+                placeholder="ESP32 DevKit V1"
                 placeholderTextColor={palette.textMuted}
                 style={[
                   styles.input,
@@ -681,7 +779,7 @@ export function Esp32Panel() {
               <TextInput
                 value={newIp}
                 onChangeText={setNewIp}
-                placeholder="192.168.1.104"
+                placeholder="192.168.1.102"
                 placeholderTextColor={palette.textMuted}
                 style={[
                   styles.input,
@@ -735,6 +833,98 @@ export function Esp32Panel() {
           </View>
         </View>
       </Modal>
+      {/* MQTT Broker Config Modal */}
+      <Modal
+        visible={mqttModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setMqttModalVisible(false)}>
+        <View style={styles.modalBackdrop}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setMqttModalVisible(false)} />
+          <View
+            style={[
+              styles.modalSheet,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}>
+            <View style={styles.rowBetween}>
+              <Text style={[styles.modalTitle, { color: palette.text }]}>
+                Cấu hình MQTT Broker
+              </Text>
+              <Pressable onPress={() => setMqttModalVisible(false)}>
+                <Ionicons name="close" size={22} color={palette.textMuted} />
+              </Pressable>
+            </View>
+
+            <View style={styles.field}>
+              <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>
+                Host MQTT Broker (ESP32 dùng TCP :1883)
+              </Text>
+              <TextInput
+                value={mqttHostDraft}
+                onChangeText={setMqttHostDraft}
+                autoCapitalize="none"
+                placeholder="broker.hivemq.com"
+                placeholderTextColor={palette.textMuted}
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: palette.surfaceMuted,
+                    borderColor: palette.border,
+                    color: palette.text,
+                  },
+                ]}
+              />
+            </View>
+
+            <View style={styles.dualRow}>
+              <View style={[styles.field, { flex: 1 }]}>
+                <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>
+                  Cổng WebSocket App (8884 TLS / 8000 WS)
+                </Text>
+                <TextInput
+                  value={mqttPortDraft}
+                  onChangeText={setMqttPortDraft}
+                  keyboardType="numeric"
+                  style={[
+                    styles.input,
+                    {
+                      backgroundColor: palette.surfaceMuted,
+                      borderColor: palette.border,
+                      color: palette.text,
+                    },
+                  ]}
+                />
+              </View>
+            </View>
+
+            <View style={styles.rowBetween}>
+              <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>
+                Dùng kết nối bảo mật WSS (TLS)
+              </Text>
+              <Switch
+                value={mqttUseTlsDraft}
+                onValueChange={(v) => {
+                  setMqttUseTlsDraft(v);
+                  setMqttPortDraft(v ? '8884' : '8000');
+                }}
+              />
+            </View>
+
+            <Pressable
+              onPress={() => {
+                updateMqttConfig({
+                  brokerHost: mqttHostDraft.trim() || 'broker.hivemq.com',
+                  wsPort: Number(mqttPortDraft) || (mqttUseTlsDraft ? 8884 : 8000),
+                  useTls: mqttUseTlsDraft,
+                });
+                setMqttModalVisible(false);
+              }}
+              style={[styles.submitBtn, { backgroundColor: palette.primary }]}>
+              <Text style={styles.submitText}>Lưu & Kết nối lại MQTT</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -764,10 +954,12 @@ const styles = StyleSheet.create({
   },
   modeRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
   },
   modeBtn: {
-    flex: 1,
+    flexGrow: 1,
+    minWidth: '45%',
     paddingVertical: 9,
     borderRadius: OfficeRadius.sm,
     alignItems: 'center',

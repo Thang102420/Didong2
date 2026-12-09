@@ -28,6 +28,8 @@ export default function ProfileScreen() {
   const {
     state,
     palette,
+    mqttStatus,
+    unresolvedAlertCount,
     switchRole,
     logout,
     addVisitorPass,
@@ -93,9 +95,8 @@ export default function ProfileScreen() {
     );
   };
 
-  const lockedDoorsCount = state.devices.filter(
-    (d) => d.type === 'lock' && d.isLocked
-  ).length;
+  const servoDoor = state.devices.find((d) => d.type === 'servo');
+  const isDoorClosed = servoDoor ? (servoDoor.level ?? 0) === 0 : false;
 
   return (
     <SafeAreaView edges={['top']} style={[styles.safe, { backgroundColor: palette.background }]}>
@@ -120,7 +121,7 @@ export default function ProfileScreen() {
                 {state.user.roleTitle} • {state.user.department}
               </Text>
               <Text style={[styles.userEmail, { color: palette.textMuted }]}>
-                {state.user.email} • {state.user.floor} (Bàn {state.user.deskCode})
+                {state.user.email} • Thẻ RFID: {state.user.rfidUid}
               </Text>
             </View>
           </View>
@@ -198,7 +199,28 @@ export default function ProfileScreen() {
             style={[styles.qrBanner, { backgroundColor: palette.surfaceMuted }]}>
             <Ionicons name="hardware-chip-outline" size={20} color={palette.cyan} />
             <Text style={[styles.qrBannerText, { color: palette.text }]}>
-              Cấu hình mạch ESP32, IP Wi-Fi & Cảm biến ({state.esp32Nodes.length} Node)
+              Cấu hình MQTT & ESP32 ({state.mqttConfig.brokerHost} •{' '}
+              {mqttStatus === 'connected' ? 'Đã kết nối' : 'Chưa kết nối'})
+            </Text>
+            <Ionicons name="chevron-forward" size={18} color={palette.textMuted} />
+          </Pressable>
+
+          <Pressable
+            onPress={() => router.push('/alerts')}
+            style={[styles.qrBanner, { backgroundColor: palette.surfaceMuted }]}>
+            <Ionicons name="warning-outline" size={20} color={palette.warning} />
+            <Text style={[styles.qrBannerText, { color: palette.text }]}>
+              Trung tâm Cảnh báo ({unresolvedAlertCount} chưa xử lý)
+            </Text>
+            <Ionicons name="chevron-forward" size={18} color={palette.textMuted} />
+          </Pressable>
+
+          <Pressable
+            onPress={() => router.push('/history')}
+            style={[styles.qrBanner, { backgroundColor: palette.surfaceMuted }]}>
+            <Ionicons name="time-outline" size={20} color={palette.primary} />
+            <Text style={[styles.qrBannerText, { color: palette.text }]}>
+              Lịch sử Cảm biến, RFID & Thiết bị ({state.sensorHistory.length} mẫu)
             </Text>
             <Ionicons name="chevron-forward" size={18} color={palette.textMuted} />
           </Pressable>
@@ -224,11 +246,15 @@ export default function ProfileScreen() {
                 </Text>
               </View>
               <View style={[styles.adminStat, { backgroundColor: palette.surfaceMuted }]}>
-                <Text style={[styles.adminNum, { color: palette.success }]}>
-                  {lockedDoorsCount} cổng
+                <Text
+                  style={[
+                    styles.adminNum,
+                    { color: isDoorClosed ? palette.success : palette.primary },
+                  ]}>
+                  {isDoorClosed ? 'Đang đóng' : 'Đang mở'}
                 </Text>
                 <Text style={[styles.adminLbl, { color: palette.textMuted }]}>
-                  Đang khóa an ninh
+                  Cửa Servo SG90
                 </Text>
               </View>
               <View style={[styles.adminStat, { backgroundColor: palette.surfaceMuted }]}>

@@ -2,9 +2,22 @@ export type UserRole = 'employee' | 'admin';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 
-export type IoTConnectionMode = 'simulation' | 'http' | 'websocket';
+export type IoTConnectionMode = 'mqtt' | 'http' | 'websocket' | 'simulation';
 
 export type Esp32NodeStatus = 'online' | 'offline' | 'connecting' | 'error';
+
+export type MqttBrokerStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
+
+export interface MqttConfig {
+  brokerHost: string;
+  tcpPort: number;
+  wsPort: number;
+  useTls: boolean;
+  clientId: string;
+  telemetryTopic: string;
+  controlTopic: string;
+  alertTopic: string;
+}
 
 export interface UserProfile {
   id: string;
@@ -16,6 +29,7 @@ export interface UserProfile {
   floor: string;
   deskCode: string;
   badgeCode: string;
+  rfidUid: string;
   avatarInitials: string;
 }
 
@@ -25,19 +39,33 @@ export interface OfficeZone {
   floor: string;
   temperature: number;
   humidity: number;
-  aqi: number;
-  co2Ppm: number;
-  lux: number;
+  distanceCm: number;
   motionDetected: boolean;
+  /** % góc xoay Biến trở GPIO 34 (0..100%) dùng chỉnh ngưỡng nhiệt độ 20..35°C */
+  potentiometerPercent: number;
+  potThresholdTemp: number;
+  /** Giá trị quy ước theo trạng thái đèn Relay hiện tại (800 hoặc 0), không phải số đo ánh sáng thực */
+  luxValue: number;
+  lightPercent: number;
+  autoMode: boolean;
+  lightOn: boolean;
+  fanOn: boolean;
+  doorOpen: boolean;
+  sensorFault: boolean;
+  lastTelemetryAt: number | null;
+  lastRfidUid: string;
+  lastRfidName: string;
+  lastRfidValid: boolean;
+  lastRfidTime: string;
+  lcdLine1: string;
+  lcdLine2: string;
+  securityArmed: boolean;
+  alarmActive: boolean;
   occupancyPercent: number;
   powerKw: number;
 }
 
-export type DeviceType = 'light' | 'ac' | 'curtain' | 'lock' | 'purifier' | 'projector';
-
-export type LightTone = 'warm' | 'neutral' | 'cool';
-export type AcMode = 'cool' | 'auto' | 'eco' | 'fan';
-export type PurifierSpeed = 'quiet' | 'auto' | 'turbo';
+export type DeviceType = 'led' | 'rgb' | 'relay' | 'servo' | 'buzzer' | 'lcd';
 
 export interface SmartDevice {
   id: string;
@@ -47,18 +75,14 @@ export interface SmartDevice {
   zoneName: string;
   isOn: boolean;
   powerWatts: number;
-  /** Light brightness (0-100) or Curtain open percent (0-100) */
+  /** LED PWM duty (0-100) or Servo angle (0-180) */
   level?: number;
-  lightTone?: LightTone;
-  /** Target temperature for AC (16-30°C) */
-  temperature?: number;
-  acMode?: AcMode;
-  /** Smart lock status */
-  isLocked?: boolean;
+  /** LED RGB Hex color */
+  rgbColor?: string;
+  /** LCD 16x2 custom message line 2 */
+  lcdText?: string;
+  /** Latest operational note */
   lastActivity?: string;
-  /** Air purifier PM2.5 and fan speed */
-  pm25?: number;
-  purifierSpeed?: PurifierSpeed;
   /** Hardware mapping to ESP32 board & GPIO */
   esp32NodeId?: string;
   gpioPin?: number;
@@ -68,12 +92,21 @@ export interface SmartDevice {
 export interface Esp32SensorSnapshot {
   temperature: number;
   humidity: number;
-  aqi: number;
-  co2Ppm: number;
-  lux: number;
+  distanceCm: number;
   motionDetected: boolean;
+  potentiometerPercent: number;
+  potThresholdTemp: number;
+  luxValue: number;
+  lightPercent: number;
+  autoMode: boolean;
+  lightOn: boolean;
+  fanOn: boolean;
+  doorOpen: boolean;
+  sensorFault: boolean;
+  lastRfidUid: string;
+  lastRfidValid: boolean;
+  alarmActive: boolean;
   powerWatts: number;
-  pm25: number;
 }
 
 export interface Esp32Node {
@@ -103,13 +136,71 @@ export interface Esp32TelemetryLog {
   message: string;
 }
 
+export interface RfidAccessEvent {
+  id: string;
+  uid: string;
+  userName: string;
+  granted: boolean;
+  method: 'RFID RC522' | 'App / Web' | 'HC-SR04';
+  time: string;
+  timestampMs?: number;
+  deviceName?: string;
+  doorOpened?: boolean;
+  note: string;
+}
+
+export type AlertSeverity = 'info' | 'warning' | 'critical';
+
+export type AlertCategoryType =
+  | 'rfid_invalid'
+  | 'esp32_offline'
+  | 'mqtt_offline'
+  | 'sensor_error'
+  | 'intruder'
+  | 'system';
+
+export interface SmartAlertItem {
+  id: string;
+  type: AlertCategoryType;
+  title: string;
+  message: string;
+  severity: AlertSeverity;
+  timestampMs: number;
+  timeLabel: string;
+  resolved: boolean;
+  resolvedAt?: string;
+  uid?: string;
+}
+
+export interface SensorHistoryPoint {
+  id: string;
+  timestampMs: number;
+  timeLabel: string;
+  temp: number;
+  hum: number;
+  potPercent: number;
+  potThresholdTemp: number;
+  lux: number;
+  motion: boolean;
+}
+
+export interface ActivityHistoryItem {
+  id: string;
+  timestampMs: number;
+  timeLabel: string;
+  category: 'device' | 'rfid' | 'alert' | 'mode';
+  title: string;
+  detail: string;
+  source: 'ESP32' | 'Mobile' | 'Auto';
+}
+
 export interface AutomationRule {
   id: string;
   name: string;
   triggerSummary: string;
   actionSummary: string;
   enabled: boolean;
-  sensorType: 'temperature' | 'co2' | 'motion' | 'lux';
+  sensorType: 'temperature' | 'ultrasonic' | 'security' | 'rfid';
   threshold: number;
   targetDeviceId: string;
   lastTriggered?: string;
@@ -230,12 +321,17 @@ export interface OfficePersistedState {
   smartAlertsEnabled: boolean;
   connectionMode: IoTConnectionMode;
   pollingIntervalSec: number;
+  mqttConfig: MqttConfig;
   activeZoneId: string;
   activeSceneId: string | null;
   attendance: AttendanceRecord;
   zones: OfficeZone[];
   devices: SmartDevice[];
   esp32Nodes: Esp32Node[];
+  rfidLogs: RfidAccessEvent[];
+  alerts: SmartAlertItem[];
+  sensorHistory: SensorHistoryPoint[];
+  activityHistory: ActivityHistoryItem[];
   automationRules: AutomationRule[];
   rooms: MeetingRoom[];
   bookings: RoomBooking[];
