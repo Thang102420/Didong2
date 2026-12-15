@@ -33,17 +33,15 @@
 #include <WiFi.h>
 #include <Wire.h>
 
-#if __has_include(<MFRC522.h>)
+// Phai #include truc tiep <MFRC522.h> (khong boc trong __has_include) de Arduino
+// IDE / arduino-cli phat hien va lien ket dung thu vien MFRC522 khi bien dich.
 #include <MFRC522.h>
 #define HAS_MFRC522 1
-#else
-#define HAS_MFRC522 0
-#endif
 
 // ======== CAU HINH WI-FI 2.4GHz (SUA HOAC GUI QUA SERIAL:
 // WIFI:TenWiFi,MatKhau) ========
-String wifiSsid = "WF";
-String wifiPass = "MK";
+String wifiSsid = "ZONE FOURT";
+String wifiPass = "12345678";
 const char *NODE_ID = "ESP32-DEVKIT-V1";
 const char *FW_VER = "v4.0.0-mqtt-smartoffice";
 
@@ -69,8 +67,10 @@ const int NUM_AUTH_UIDS = 2;
 #define PIN_TRIG 16
 #define PIN_ECHO 17 // Luu y: chan ECHO 5V can mach chia ap xuong 3.3V!
 
+#define PIN_LCD_SDA 21
+#define PIN_LCD_SCL 22
 #define PIN_RFID_SS 5
-#define PIN_RFID_RST 4
+#define PIN_RFID_RST 4 // Tach khoi LCD SCL GPIO 22 de tranh xung dot I2C
 
 #define PIN_LED 27 // LED don: MO PHONG trang thai quat
 #define PIN_RGB_R 32
@@ -133,7 +133,7 @@ void lcdCmd(uint8_t cmd) { lcdSendByte(cmd, 0x00); }
 void lcdChar(char c) { lcdSendByte((uint8_t)c, 0x01); }
 
 void lcdInitNative() {
-  Wire.begin(21, 22);
+  Wire.begin(PIN_LCD_SDA, PIN_LCD_SCL);
   uint8_t candidates[2] = {0x27, 0x3F};
   for (int i = 0; i < 2; i++) {
     Wire.beginTransmission(candidates[i]);
@@ -243,6 +243,8 @@ int fanLedDutyPct = 100; // Do sang LED mo phong quat (0-100%)
 bool stateDoor =
     false; // Servo SG90 GPIO 14 (true = mo 90 do, false = dong 0 do)
 int servoAngle = 0;
+int targetServoAngle = 0;
+unsigned long lastServoStepMs = 0;
 bool stateRgb = true;
 String rgbColor = "#3B82F6"; // Xanh duong = cho / binh thuong
 bool stateBuzzer = false;
@@ -262,6 +264,7 @@ int lastLuxConv =
     0; // Quy uoc theo trang thai den Relay (800 khi bat, 0 khi tat)
 String lastRfidUid = "A3:9F:12:C4";
 bool lastRfidValid = true;
+bool hasScannedPhysicalCard = false;
 
 String lcdLine1 = "T:26C H:62% AUTO";
 String lcdLine2 = "C:DG D:OF Q:OF";
@@ -280,10 +283,18 @@ unsigned long statusBannerUntilMs = 0;
 unsigned long rgbOverrideUntilMs = 0;
 unsigned long lastRfidScanMs = 0;
 unsigned long lastRfidProbeMs = 0;
+unsigned long lastRfidPollMs = 0;
+unsigned long lastRfidHealthMs = 0;
 
 bool wifiConnectPending = false;
 bool rfidHardwareOk = false;
 byte rfidVersionByte = 0x00;
+byte rfidBootVer = 0x00;
+byte rfidTxCtrl = 0x00;
+byte rfidTMode = 0x00;
+byte rfidSlowSpiVer = 0x00;
+String rfidRstSense = "?";
+String rfidMisoSense = "?";
 
 int dhtFailCount = 0;
 int ultrasonicFailCount = 0;
@@ -309,18 +320,32 @@ void writeFanSimulatedLed(bool on) {
 
 void writeDoorServo(bool openDoor, int customAngle = -1) {
   if (customAngle >= 0 && customAngle <= 180) {
-    servoAngle = customAngle;
-    stateDoor = servoAngle > 10;
+    targetServoAngle = customAngle;
   } else {
-    stateDoor = openDoor;
-    servoAngle = openDoor ? 90 : 0;
+    targetServoAngle = openDoor ? 90 : 0;
   }
-  writeServoAngle(servoAngle);
+  stateDoor = targetServoAngle > 10;
   if (stateDoor) {
     doorAutoCloseAtMs = millis() + DOOR_AUTO_CLOSE_MS;
   } else {
     doorAutoCloseAtMs = 0;
   }
+}
+
+void updateDoorServoMotion() {
+  if (servoAngle == targetServoAngle)
+    return;
+  unsigned long now = millis();
+  if (now - lastServoStepMs < 15)
+    return;
+  lastServoStepMs = now;
+  const int stepDeg = 3;
+  if (servoAngle < targetServoAngle) {
+    servoAngle = min(targetServoAngle, servoAngle + stepDeg);
+  } else {
+    servoAngle = max(targetServoAngle, servoAngle - stepDeg);
+  }
+  writeServoAngle(servoAngle);
 }
 
 void applyRgbHex(const String &hex, bool on) {
@@ -594,10 +619,23 @@ void readSensors() {
 
   if (millis() - lastDiagLogMs >= 4000) {
     lastDiagLogMs = millis();
-    Serial.printf("[DIAG] T=%.1fC H=%.0f%% Dist=%dcm Auto=%d Light=%d "
-                  "FanLED=%d Door=%d RFID=%s(0x%02X)\n",
-                  lastTemp, lastHum, lastDistCm, autoMode, stateLight, stateFan,
-                  stateDoor, rfidHardwareOk ? "OK" : "ERR", rfidVersionByte);
+    if (rfidHardwareOk) {
+      Serial.printf("[DIAG] T=%.1fC H=%.0f%% Dist=%dcm Auto=%d Light=%d "
+                    "FanLED=%d Door=%d LCD=%s(0x%02X) "
+                    "RFID=OK(0x%02X,TxC=0x%02X,TM=0x%02X,RST=%d)\n",
+                    lastTemp, lastHum, lastDistCm, autoMode, stateLight,
+                    stateFan, stateDoor, lcdFound ? "OK" : "ERR", lcdAddr,
+                    rfidVersionByte, rfidTxCtrl, rfidTMode, PIN_RFID_RST);
+    } else {
+      Serial.printf("[DIAG] T=%.1fC H=%.0f%% Dist=%dcm Auto=%d Light=%d "
+                    "FanLED=%d Door=%d LCD=%s(0x%02X) "
+                    "RFID=ERR(0x%02X,boot=0x%02X,RST=%d,R4=%s,MISO=%s,BB=0x%02X)\n",
+                    lastTemp, lastHum, lastDistCm, autoMode, stateLight,
+                    stateFan, stateDoor, lcdFound ? "OK" : "ERR", lcdAddr,
+                    rfidVersionByte, rfidBootVer, PIN_RFID_RST,
+                    rfidRstSense.c_str(), rfidMisoSense.c_str(),
+                    rfidSlowSpiVer);
+    }
   }
 }
 
@@ -634,29 +672,145 @@ bool addAuthorizedUid(String uidRaw) {
   return true;
 }
 
+String classifyInputPull(uint8_t pin) {
+  pinMode(pin, INPUT_PULLDOWN);
+  delay(2);
+  int pd = digitalRead(pin);
+  pinMode(pin, INPUT_PULLUP);
+  delay(2);
+  int pu = digitalRead(pin);
+  if (pd == 0 && pu == 0)
+    return "GND";
+  if (pd == 0 && pu == 1)
+    return "FLT";
+  if (pd == 1 && pu == 1)
+    return "HI";
+  return "INV";
+}
+
+uint8_t softSpiTransfer(uint8_t tx) {
+  uint8_t rx = 0;
+  for (int bit = 7; bit >= 0; bit--) {
+    digitalWrite(23, (tx >> bit) & 1);
+    delayMicroseconds(6);
+    digitalWrite(18, HIGH);
+    delayMicroseconds(6);
+    rx = (uint8_t)((rx << 1) | (digitalRead(19) ? 1 : 0));
+    delayMicroseconds(6);
+    digitalWrite(18, LOW);
+  }
+  return rx;
+}
+
+byte softSpiReadVersionReg() {
+  SPI.end();
+  pinMode(PIN_RFID_SS, OUTPUT);
+  digitalWrite(PIN_RFID_SS, HIGH);
+  rfidMisoSense = classifyInputPull(19);
+  rfidRstSense = classifyInputPull(PIN_RFID_RST);
+
+  pinMode(PIN_RFID_RST, OUTPUT);
+  digitalWrite(PIN_RFID_RST, HIGH);
+  pinMode(18, OUTPUT);
+  digitalWrite(18, LOW);
+  pinMode(23, OUTPUT);
+  digitalWrite(23, LOW);
+  pinMode(19, INPUT);
+  delayMicroseconds(50);
+
+  // Doc VersionReg (0x37 << 1 | 0x80 = 0xEE) o toc do ~40 kHz
+  digitalWrite(PIN_RFID_SS, LOW);
+  delayMicroseconds(10);
+  softSpiTransfer(0xEE);
+  byte ver = softSpiTransfer(0x00);
+  digitalWrite(PIN_RFID_SS, HIGH);
+
+  SPI.begin(18, 19, 23, PIN_RFID_SS);
+  return ver;
+}
+
+void ensureRfidAntennaReady(bool logRecovery) {
+  rfidVersionByte = rfid.PCD_ReadRegister(rfid.VersionReg);
+  if (rfidVersionByte == 0x00 || rfidVersionByte == 0xFF) {
+    rfidHardwareOk = false;
+    rfidTxCtrl = 0x00;
+    rfidTMode = 0x00;
+    return;
+  }
+  rfidTxCtrl = rfid.PCD_ReadRegister(rfid.TxControlReg);
+  rfidTMode = rfid.PCD_ReadRegister(rfid.TModeReg);
+  if ((rfidTxCtrl & 0x03) != 0x03 || rfidTMode != 0x80) {
+    byte prevTx = rfidTxCtrl;
+    byte prevTm = rfidTMode;
+    rfid.PCD_Init();
+    pinMode(PIN_RFID_RST, OUTPUT);
+    digitalWrite(PIN_RFID_RST, HIGH);
+    delay(20);
+    rfidTxCtrl = rfid.PCD_ReadRegister(rfid.TxControlReg);
+    rfidTMode = rfid.PCD_ReadRegister(rfid.TModeReg);
+    if (logRecovery) {
+      Serial.printf("[RFID] Khoi phuc anten RC522 (TxC:0x%02X->0x%02X, "
+                    "TM:0x%02X->0x%02X)\n",
+                    prevTx, rfidTxCtrl, prevTm, rfidTMode);
+    }
+  }
+  rfidHardwareOk = true;
+}
+
 void checkRfidCard() {
 #if HAS_MFRC522
   if (!rfidHardwareOk) {
     if (millis() - lastRfidProbeMs >= 4000) {
       lastRfidProbeMs = millis();
       rfid.PCD_Init();
-      rfid.PCD_SetAntennaGain(rfid.RxGain_max);
+      pinMode(PIN_RFID_RST, OUTPUT);
+      digitalWrite(PIN_RFID_RST, HIGH);
+      delay(50);
       rfidVersionByte = rfid.PCD_ReadRegister(rfid.VersionReg);
+      if (rfidVersionByte == 0x00 || rfidVersionByte == 0xFF) {
+        digitalWrite(PIN_RFID_RST, LOW);
+        delay(5);
+        rfid.PCD_Init();
+        pinMode(PIN_RFID_RST, OUTPUT);
+        digitalWrite(PIN_RFID_RST, HIGH);
+        delay(60);
+        rfidVersionByte = rfid.PCD_ReadRegister(rfid.VersionReg);
+      }
+      if (rfidVersionByte == 0x00 || rfidVersionByte == 0xFF) {
+        rfidSlowSpiVer = softSpiReadVersionReg();
+      }
       rfidHardwareOk = (rfidVersionByte != 0x00 && rfidVersionByte != 0xFF);
       if (rfidHardwareOk) {
-        Serial.printf("[RFID] Da phat hien lai MFRC522 (VersionReg=0x%02X) -> "
-                      "San sang quet the!\n",
-                      rfidVersionByte);
+        rfidTxCtrl = rfid.PCD_ReadRegister(rfid.TxControlReg);
+        rfidTMode = rfid.PCD_ReadRegister(rfid.TModeReg);
+        Serial.printf("[RFID] Da phat hien lai MFRC522 (Ver=0x%02X, "
+                      "TxC=0x%02X, TM=0x%02X) -> San sang quet the!\n",
+                      rfidVersionByte, rfidTxCtrl, rfidTMode);
       }
     }
     return;
   }
-  if (millis() - lastRfidScanMs < RFID_DEBOUNCE_MS)
+  unsigned long now = millis();
+  if (now - lastRfidHealthMs >= 2000) {
+    lastRfidHealthMs = now;
+    ensureRfidAntennaReady(true);
+    if (!rfidHardwareOk)
+      return;
+  }
+  if (now - lastRfidScanMs < RFID_DEBOUNCE_MS)
     return;
-  if (!rfid.PICC_IsNewCardPresent() || !rfid.PICC_ReadCardSerial()) {
+  if (now - lastRfidPollMs < 35)
+    return;
+  lastRfidPollMs = now;
+  if (!rfid.PICC_IsNewCardPresent()) {
     return;
   }
-  lastRfidScanMs = millis();
+  if (!rfid.PICC_ReadCardSerial()) {
+    Serial.println("[RFID] Phat hien tin hieu the nhung doc UID that bai - "
+                   "giu sat the vao giua anten ~1s!");
+    return;
+  }
+  lastRfidScanMs = now;
 
   String uidStr = "";
   for (byte i = 0; i < rfid.uid.size; i++) {
@@ -668,6 +822,7 @@ void checkRfidCard() {
   }
   uidStr.toUpperCase();
   lastRfidUid = uidStr;
+  hasScannedPhysicalCard = true;
 
   bool matched = isUidAuthorized(uidStr);
   lastRfidValid = matched;
@@ -1029,12 +1184,21 @@ void runHardwareSelfTest(bool verbose) {
   delay(220);
   applyBuzzerHardware(false);
 
-  // 4. Xoay thu Servo SG90 (GPIO 14): 0 -> 90 -> 0 do
+  // 4. Xoay thu Servo SG90 (GPIO 14) muot nhu mo/dong cua: 0 -> 90 -> 0 do
   if (verbose)
     Serial.println("[TEST] Xoay thu Servo SG90 (GPIO 14: 0 -> 90 -> 0 do)...");
-  writeServoAngle(90);
-  delay(400);
-  writeServoAngle(stateDoor ? 90 : 0);
+  for (int a = 0; a <= 90; a += 3) {
+    writeServoAngle(a);
+    delay(15);
+  }
+  delay(250);
+  int restAngle = stateDoor ? 90 : 0;
+  for (int a = 90; a >= restAngle; a -= 3) {
+    writeServoAngle(a);
+    delay(15);
+  }
+  servoAngle = restAngle;
+  targetServoAngle = restAngle;
 
   if (verbose) {
     Serial.printf("[TEST] LCD=%s (0x%02X) | RFID=%s (VersionReg=0x%02X) | "
@@ -1065,9 +1229,9 @@ void onWiFiConnectedServices() {
     Serial.println("[HTTP] Server san sang tren cong 80");
   }
 
-  wifiClient.setTimeout(2);
+  wifiClient.setTimeout(5);
   mqttClient.setServer(MQTT_BROKER, MQTT_PORT);
-  mqttClient.setSocketTimeout(2);
+  mqttClient.setSocketTimeout(5);
   mqttClient.setBufferSize(512);
   mqttClient.setCallback(mqttCallback);
 }
@@ -1140,7 +1304,7 @@ void handleSerialCommands() {
     updateLcdScreen();
     publishTelemetry();
   } else if (line == "RFID:ADD") {
-    if (addAuthorizedUid(lastRfidUid)) {
+    if (hasScannedPhysicalCard && addAuthorizedUid(lastRfidUid)) {
       Serial.printf("[RFID] Da luu UID '%s' vao Flash -> Mo cua SG90!\n",
                     lastRfidUid.c_str());
       alarmActive = false;
@@ -1184,11 +1348,14 @@ void handleSerialCommands() {
     Serial.println("[RFID] Da xoa danh sach UID luu them.");
   } else if (line == "IP" || line == "STATUS") {
     Serial.printf("[INFO] WiFi=%d IP=%s MQTT=%d T=%.1f H=%.1f Dist=%dcm "
-                  "Auto=%d Light=%d Fan=%d Door=%d RFID=%s(0x%02X)\n",
+                  "Auto=%d Light=%d Fan=%d Door=%d LCD=%s(0x%02X) "
+                  "RFID=%s(0x%02X,boot=0x%02X,RST=%d)\n",
                   WiFi.status(), WiFi.localIP().toString().c_str(),
                   mqttClient.connected(), lastTemp, lastHum, lastDistCm,
                   autoMode, stateLight, stateFan, stateDoor,
-                  rfidHardwareOk ? "OK" : "ERR", rfidVersionByte);
+                  lcdFound ? "OK" : "ERR", lcdAddr,
+                  rfidHardwareOk ? "OK" : "ERR", rfidVersionByte, rfidBootVer,
+                  PIN_RFID_RST);
   }
 }
 
@@ -1197,6 +1364,52 @@ void setup() {
   Serial.begin(115200);
   delay(200);
   Serial.println("\n=== KHOI DONG SMARTOFFICE ESP32 ===");
+
+  // Khoi tao RC522 ngay dau setup: thu thu tu giong het sketch test truoc,
+  // neu chua nhan moi xung reset cung RST va do chan SPI cham
+  SPI.begin(18, 19, 23, PIN_RFID_SS);
+#if HAS_MFRC522
+  rfid.PCD_Init();
+  pinMode(PIN_RFID_RST, OUTPUT);
+  digitalWrite(PIN_RFID_RST, HIGH);
+  delay(100);
+  rfidVersionByte = rfid.PCD_ReadRegister(rfid.VersionReg);
+  if (rfidVersionByte == 0x00 || rfidVersionByte == 0xFF) {
+    digitalWrite(PIN_RFID_RST, LOW);
+    delay(10);
+    rfid.PCD_Init();
+    pinMode(PIN_RFID_RST, OUTPUT);
+    digitalWrite(PIN_RFID_RST, HIGH);
+    delay(100);
+    rfidVersionByte = rfid.PCD_ReadRegister(rfid.VersionReg);
+  }
+  if (rfidVersionByte == 0x00 || rfidVersionByte == 0xFF) {
+    rfid.PCD_Reset();
+    delay(50);
+    rfidVersionByte = rfid.PCD_ReadRegister(rfid.VersionReg);
+  }
+  if (rfidVersionByte == 0x00 || rfidVersionByte == 0xFF) {
+    rfidSlowSpiVer = softSpiReadVersionReg();
+  }
+  rfidBootVer = rfidVersionByte;
+  rfidHardwareOk = (rfidVersionByte != 0x00 && rfidVersionByte != 0xFF);
+  if (rfidHardwareOk) {
+    rfidTxCtrl = rfid.PCD_ReadRegister(rfid.TxControlReg);
+    rfidTMode = rfid.PCD_ReadRegister(rfid.TModeReg);
+    Serial.printf("[RFID] MFRC522 san sang! Ver=0x%02X TxC=0x%02X TM=0x%02X "
+                  "(SS=%d, RST=%d)\n",
+                  rfidVersionByte, rfidTxCtrl, rfidTMode, PIN_RFID_SS,
+                  PIN_RFID_RST);
+  } else {
+    Serial.printf(
+        "[RFID] LOI: Khong giao tiep duoc MFRC522 (VersionReg=0x%02X)! Kiem "
+        "tra day 3.3V, GND, SS=%d, SCK=18, MOSI=23, MISO=19, RST=%d\n",
+        rfidVersionByte, PIN_RFID_SS, PIN_RFID_RST);
+  }
+#else
+  Serial.println("[RFID] Chua cai thu vien MFRC522 (cai trong Library Manager "
+                 "de doc the)");
+#endif
 
   pinMode(PIN_TRIG, OUTPUT);
   pinMode(PIN_ECHO, INPUT);
@@ -1209,7 +1422,11 @@ void setup() {
   writeRelayLight(false);
   writeFanSimulatedLed(false);
   applyBuzzerHardware(false);
-  writeDoorServo(false);
+  servoAngle = 0;
+  targetServoAngle = 0;
+  writeServoAngle(0);
+  stateDoor = false;
+  doorAutoCloseAtMs = 0;
   syncStatusLedRgb();
 
   dht.begin();
@@ -1224,36 +1441,19 @@ void setup() {
         "[LCD] Chua phat hien LCD I2C (kiem tra SDA=21, SCL=22, nguon 5V)");
   }
 
-  SPI.begin(18, 19, 23, PIN_RFID_SS);
   rfidPrefs.begin("smartoffice", true);
   savedRfidUids = rfidPrefs.getString("uids", "");
   int savedHz = rfidPrefs.getInt("buzzHz", 2700);
   if (savedHz >= 300 && savedHz <= 8000)
     buzzerToneHz = savedHz;
   rfidPrefs.end();
-#if HAS_MFRC522
-  delay(50);
-  rfid.PCD_Init();
-  rfid.PCD_SetAntennaGain(rfid.RxGain_max);
-  rfidVersionByte = rfid.PCD_ReadRegister(rfid.VersionReg);
-  rfidHardwareOk = (rfidVersionByte != 0x00 && rfidVersionByte != 0xFF);
-  if (rfidHardwareOk) {
-    Serial.printf(
-        "[RFID] MFRC522 san sang! Firmware VersionReg=0x%02X (SS=5, RST=4)\n",
-        rfidVersionByte);
-  } else {
-    Serial.printf(
-        "[RFID] LOI: Khong giao tiep duoc MFRC522 (VersionReg=0x%02X)! Kiem "
-        "tra day 3.3V, GND, SS=5, SCK=18, MOSI=23, MISO=19, RST=4\n",
-        rfidVersionByte);
-  }
-#else
-  Serial.println("[RFID] Chua cai thu vien MFRC522 (cai trong Library Manager "
-                 "de doc the)");
-#endif
 
   // Tu kiem tra nhanh LED don + LED RGB + Buzzer khi vua bat nguon
   runHardwareSelfTest(true);
+
+#if HAS_MFRC522
+  ensureRfidAntennaReady(true);
+#endif
 
   lastPresenceMs = millis();
   startWiFiAndServer();
@@ -1282,6 +1482,7 @@ void loop() {
   }
 
   checkRfidCard();
+  updateDoorServoMotion();
 
   // Hieu ung coi 2 tan so (ti-te) khi dang bao dong xam nhap / the la
   if (stateBuzzer && alarmActive && (now - lastSirenStepMs >= 180)) {

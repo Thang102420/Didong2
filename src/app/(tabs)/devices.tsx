@@ -1,5 +1,4 @@
 import { Ionicons } from '@expo/vector-icons';
-import { router, useLocalSearchParams } from 'expo-router';
 import { useMemo, useState } from 'react';
 import {
   Modal,
@@ -13,7 +12,6 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { DeviceCard } from '@/components/ui/device-card';
-import { Esp32Panel } from '@/components/ui/esp32-panel';
 import { OfficeRadius, OfficeSpacing } from '@/constants/office-theme';
 import { useOffice } from '@/context/office-context';
 import { DeviceType } from '@/types/office';
@@ -30,7 +28,6 @@ const TYPE_FILTERS: { id: 'all' | DeviceType; label: string }[] = [
 ];
 
 export default function DevicesScreen() {
-  const { tab } = useLocalSearchParams<{ tab?: string }>();
   const {
     state,
     palette,
@@ -44,7 +41,6 @@ export default function DevicesScreen() {
   const activeZone = state.zones[0];
   const autoMode = activeZone?.autoMode ?? true;
 
-  const segment: 'devices' | 'esp32' = tab === 'esp32' ? 'esp32' : 'devices';
   const [selectedType, setSelectedType] = useState<'all' | DeviceType>('all');
   const [search, setSearch] = useState('');
   const [addVisible, setAddVisible] = useState(false);
@@ -71,11 +67,6 @@ export default function DevicesScreen() {
   const activeCount = useMemo(
     () => state.devices.filter((d) => d.isOn).length,
     [state.devices]
-  );
-
-  const onlineNodes = useMemo(
-    () => state.esp32Nodes.filter((n) => n.status === 'online').length,
-    [state.esp32Nodes]
   );
 
   const handleTurnOffZone = () => {
@@ -107,89 +98,24 @@ export default function DevicesScreen() {
     <SafeAreaView edges={['top']} style={[styles.safe, { backgroundColor: palette.background }]}>
       <View style={styles.topHeader}>
         <View style={{ flex: 1 }}>
-          <Text style={[styles.title, { color: palette.text }]}>
-            {segment === 'devices' ? 'Thiết bị Phòng 301' : 'ESP32 DevKit V1'}
-          </Text>
+          <Text style={[styles.title, { color: palette.text }]}>Thiết bị Phòng 301</Text>
           <Text style={[styles.subtitle, { color: palette.textMuted }]}>
-            {segment === 'devices'
-              ? `${activeCount}/${state.devices.length} hoạt động • Tải thực ${totalLiveWatts}W`
-              : `${onlineNodes}/${state.esp32Nodes.length} mạch trực tuyến • ${state.connectionMode.toUpperCase()}`}
+            {`${activeCount}/${state.devices.length} hoạt động • Tải thực ${totalLiveWatts}W`}
           </Text>
         </View>
 
-        {segment === 'devices' && (
-          <Pressable
-            onPress={() => {
-              triggerHaptic('light');
-              setAddVisible(true);
-            }}
-            style={[styles.addBtn, { backgroundColor: palette.primary }]}>
-            <Ionicons name="add" size={18} color="#FFFFFF" />
-            <Text style={styles.addBtnText}>Thêm</Text>
-          </Pressable>
-        )}
+        <Pressable
+          onPress={() => {
+            triggerHaptic('light');
+            setAddVisible(true);
+          }}
+          style={[styles.addBtn, { backgroundColor: palette.primary }]}>
+          <Ionicons name="add" size={18} color="#FFFFFF" />
+          <Text style={styles.addBtnText}>Thêm</Text>
+        </Pressable>
       </View>
 
-      {/* Segmented Switch: Devices vs ESP32 Hardware */}
-      <View style={styles.segmentOuter}>
-        <View
-          style={[
-            styles.segmentWrap,
-            { backgroundColor: palette.surfaceMuted, borderColor: palette.border },
-          ]}>
-          <Pressable
-            onPress={() => {
-              triggerHaptic('light');
-              router.setParams({ tab: 'devices' });
-            }}
-            style={[
-              styles.segmentBtn,
-              segment === 'devices' && { backgroundColor: palette.surface },
-            ]}>
-            <Ionicons
-              name="toggle-outline"
-              size={16}
-              color={segment === 'devices' ? palette.primary : palette.textMuted}
-            />
-            <Text
-              style={[
-                styles.segmentText,
-                { color: segment === 'devices' ? palette.text : palette.textMuted },
-              ]}>
-              Điều khiển ({state.devices.length})
-            </Text>
-          </Pressable>
-
-          <Pressable
-            onPress={() => {
-              triggerHaptic('light');
-              router.setParams({ tab: 'esp32' });
-            }}
-            style={[
-              styles.segmentBtn,
-              segment === 'esp32' && { backgroundColor: palette.surface },
-            ]}>
-            <Ionicons
-              name="hardware-chip-outline"
-              size={16}
-              color={segment === 'esp32' ? palette.primary : palette.textMuted}
-            />
-            <Text
-              style={[
-                styles.segmentText,
-                { color: segment === 'esp32' ? palette.text : palette.textMuted },
-              ]}>
-              ESP32 & Cảm biến
-            </Text>
-          </Pressable>
-        </View>
-      </View>
-
-      {segment === 'esp32' ? (
-        <Esp32Panel />
-      ) : (
-        <>
-          {/* Clear Auto vs Manual Mode Selector */}
+      {/* Clear Auto vs Manual Mode Selector */}
           <View style={styles.searchWrap}>
             <View
               style={[
@@ -325,8 +251,6 @@ export default function DevicesScreen() {
               ))
             )}
           </ScrollView>
-        </>
-      )}
 
       {/* Add Device Modal */}
       <Modal
@@ -468,29 +392,6 @@ const styles = StyleSheet.create({
   addBtnText: {
     color: '#FFFFFF',
     fontSize: 13,
-    fontWeight: '700',
-  },
-  segmentOuter: {
-    paddingHorizontal: OfficeSpacing.lg,
-    marginBottom: 10,
-  },
-  segmentWrap: {
-    flexDirection: 'row',
-    padding: 4,
-    borderRadius: OfficeRadius.md,
-    borderWidth: 1,
-  },
-  segmentBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 8,
-    borderRadius: OfficeRadius.sm,
-  },
-  segmentText: {
-    fontSize: 12,
     fontWeight: '700',
   },
   searchWrap: {

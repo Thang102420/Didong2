@@ -195,7 +195,7 @@ export default function ProfileScreen() {
           </Pressable>
 
           <Pressable
-            onPress={() => router.push('/(tabs)/devices?tab=esp32')}
+            onPress={() => router.push('/esp32-config')}
             style={[styles.qrBanner, { backgroundColor: palette.surfaceMuted }]}>
             <Ionicons name="hardware-chip-outline" size={20} color={palette.cyan} />
             <Text style={[styles.qrBannerText, { color: palette.text }]}>

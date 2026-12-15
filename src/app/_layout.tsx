@@ -62,6 +62,7 @@ function RootNavigator() {
             <Stack.Screen name="rfid" />
             <Stack.Screen name="alerts" />
             <Stack.Screen name="history" />
+            <Stack.Screen name="esp32-config" />
           </Stack>
 
           {!isHydrated ? (

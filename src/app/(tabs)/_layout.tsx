@@ -59,14 +59,7 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="booking"
         options={{
-          title: 'Đặt chỗ',
-          tabBarIcon: ({ focused }) => (
-            <Ionicons
-              name={focused ? 'calendar' : 'calendar-outline'}
-              size={22}
-              color={focused ? palette.primary : palette.textMuted}
-            />
-          ),
+          href: null,
         }}
       />
       <Tabs.Screen

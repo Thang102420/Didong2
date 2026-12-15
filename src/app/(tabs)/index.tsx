@@ -178,7 +178,7 @@ export default function DashboardScreen() {
 
           <View style={styles.heroFooter}>
             <Pressable
-              onPress={() => router.push('/(tabs)/devices?tab=esp32')}
+              onPress={() => router.push('/esp32-config')}
               style={styles.securityPill}>
               <Ionicons
                 name={

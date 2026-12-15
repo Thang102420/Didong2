@@ -319,7 +319,7 @@ export function createInitialOfficeState(): OfficePersistedState {
         lastActivity: 'Sẵn sàng báo RFID & cảnh báo an ninh',
         esp32NodeId: 'esp-room-1',
         gpioPin: 25,
-        hardwareTag: 'GPIO 25 (Active Buzzer)',
+        hardwareTag: 'GPIO 25 (Passive Buzzer PWM)',
       },
       {
         id: 'dev-6',
