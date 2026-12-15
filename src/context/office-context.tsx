@@ -250,7 +250,6 @@ function createActivityEntry(
 function applySimulationAutomationOnSnapshot(
   prev: OfficePersistedState,
   temp: number,
-  potThresholdTemp: number,
   distanceCm: number,
   motionDetected: boolean,
   securityArmed: boolean,
@@ -285,18 +284,17 @@ function applySimulationAutomationOnSnapshot(
 
     if (autoMode && !securityArmed && rule.sensorType === 'temperature') {
       const target = devices.find((d) => d.type === 'led');
-      const offThreshold = potThresholdTemp - 1.5;
-      if (target && temp >= potThresholdTemp && !target.isOn) {
+      if (target && temp >= 28 && !target.isOn) {
         devices = devices.map((d) => (d.id === target.id ? { ...d, isOn: true } : d));
         triggeredMsgs.push(
-          `DHT11=${temp}°C >= Ngưỡng ${potThresholdTemp}°C -> Bật LED mô phỏng quạt (GPIO 27)`
+          `DHT11=${temp}°C >= 28°C -> Bật LED mô phỏng quạt (GPIO 27)`
         );
         return { ...rule, lastTriggered: nowStr };
       }
-      if (target && temp < offThreshold && target.isOn) {
+      if (target && temp < 26.5 && target.isOn) {
         devices = devices.map((d) => (d.id === target.id ? { ...d, isOn: false } : d));
         triggeredMsgs.push(
-          `DHT11=${temp}°C < ${offThreshold.toFixed(1)}°C -> Tắt LED mô phỏng quạt (GPIO 27)`
+          `DHT11=${temp}°C < 26.5°C -> Tắt LED mô phỏng quạt (GPIO 27)`
         );
         return { ...rule, lastTriggered: nowStr };
       }
@@ -483,7 +481,7 @@ export function OfficeProvider({ children }: { children: React.ReactNode }) {
         const withinCommandDebounce = nowMs - lastCommandAtRef.current < 900;
         let nextDevices = prev.devices;
 
-        // Đồng bộ trạng thái thật từ ESP32 Telemetry (ưu tiên các trường chuẩn MQTT: auto/light/fan/door/pot/potTemp)
+        // Đồng bộ trạng thái thật từ ESP32 Telemetry (ưu tiên các trường chuẩn MQTT: auto/light/fan/door)
         if (!withinCommandDebounce) {
           nextDevices = prev.devices.map((dev) => {
             if (dev.esp32NodeId && dev.esp32NodeId !== targetNode.id) return dev;
@@ -562,7 +560,6 @@ export function OfficeProvider({ children }: { children: React.ReactNode }) {
           const simAuto = applySimulationAutomationOnSnapshot(
             { ...prev, devices: nextDevices },
             nextSnapshot.temperature,
-            nextSnapshot.potThresholdTemp,
             nextSnapshot.distanceCm,
             nextSnapshot.motionDetected,
             prevZone?.securityArmed ?? false,
@@ -667,8 +664,6 @@ export function OfficeProvider({ children }: { children: React.ReactNode }) {
             timeLabel: formatCurrentTime(true),
             temp: nextSnapshot.temperature,
             hum: nextSnapshot.humidity,
-            potPercent: nextSnapshot.potentiometerPercent,
-            potThresholdTemp: nextSnapshot.potThresholdTemp,
             lux: nextSnapshot.luxValue,
             motion: nextSnapshot.motionDetected,
           };
@@ -704,8 +699,6 @@ export function OfficeProvider({ children }: { children: React.ReactNode }) {
                 humidity: nextSnapshot.humidity,
                 distanceCm: nextSnapshot.distanceCm,
                 motionDetected: nextSnapshot.motionDetected,
-                potentiometerPercent: nextSnapshot.potentiometerPercent,
-                potThresholdTemp: nextSnapshot.potThresholdTemp,
                 luxValue: nextSnapshot.luxValue,
                 lightPercent: nextSnapshot.lightPercent,
                 autoMode: nextSnapshot.autoMode,
@@ -749,7 +742,7 @@ export function OfficeProvider({ children }: { children: React.ReactNode }) {
       appendLog(
         'RX',
         nodeTitle,
-        `T:${raw.temp ?? raw.temperature ?? '-'}°C H:${raw.hum ?? raw.humidity ?? '-'}% Pot:${raw.pot ?? '-'}%(${raw.potTemp ?? '-'}C) Dist:${raw.dist ?? raw.distanceCm ?? '-'}cm Auto:${raw.auto ?? '-'} Light:${raw.light ?? '-'} Fan:${raw.fan ?? '-'} Door:${raw.door ?? '-'}`
+        `T:${raw.temp ?? raw.temperature ?? '-'}°C H:${raw.hum ?? raw.humidity ?? '-'}% Dist:${raw.dist ?? raw.distanceCm ?? '-'}cm Auto:${raw.auto ?? '-'} Light:${raw.light ?? '-'} Fan:${raw.fan ?? '-'} Door:${raw.door ?? '-'}`
       );
       automationNotes.forEach((msg) => appendLog('SYS', 'AUTOMATION', msg));
     },
@@ -1080,16 +1073,10 @@ export function OfficeProvider({ children }: { children: React.ReactNode }) {
           const baseTemp = prevZone?.temperature && prevZone.temperature > 0 ? prevZone.temperature : 26.2;
           const baseHum = prevZone?.humidity && prevZone.humidity > 0 ? prevZone.humidity : 62;
           const baseDist = prevZone?.distanceCm && prevZone.distanceCm > 0 ? prevZone.distanceCm : 52;
-          const basePot =
-            prevZone?.potentiometerPercent && prevZone.potentiometerPercent > 0
-              ? prevZone.potentiometerPercent
-              : 55;
 
           const nextTemp = jitter(baseTemp, 0.4, 22.0, 32.0);
           const nextHum = Math.round(jitter(baseHum, 2, 48, 76));
           const nextDist = Math.round(jitter(baseDist, 8, 30, 145));
-          const nextPot = Math.round(jitter(basePot, 4, 20, 85));
-          const nextPotTemp = Math.round(20 + (nextPot * 15) / 100);
           const motion = nextDist < 100;
           const nowMs = Date.now();
           const nowStr = formatCurrentTime(true);
@@ -1097,7 +1084,6 @@ export function OfficeProvider({ children }: { children: React.ReactNode }) {
           const simAuto = applySimulationAutomationOnSnapshot(
             prev,
             nextTemp,
-            nextPotTemp,
             nextDist,
             motion,
             prevZone?.securityArmed ?? false,
@@ -1122,8 +1108,6 @@ export function OfficeProvider({ children }: { children: React.ReactNode }) {
               humidity: nextHum,
               distanceCm: nextDist,
               motionDetected: motion,
-              potentiometerPercent: nextPot,
-              potThresholdTemp: nextPotTemp,
               luxValue: luxConv,
               lightPercent: lightOn ? 100 : 0,
               lightOn,
@@ -1138,8 +1122,6 @@ export function OfficeProvider({ children }: { children: React.ReactNode }) {
             humidity: nextHum,
             distanceCm: nextDist,
             motionDetected: motion,
-            potentiometerPercent: nextPot,
-            potThresholdTemp: nextPotTemp,
             luxValue: luxConv,
             lightPercent: lightOn ? 100 : 0,
             lightOn,
@@ -1156,8 +1138,6 @@ export function OfficeProvider({ children }: { children: React.ReactNode }) {
             timeLabel: nowStr,
             temp: nextTemp,
             hum: nextHum,
-            potPercent: nextPot,
-            potThresholdTemp: nextPotTemp,
             lux: luxConv,
             motion,
           };
@@ -1878,8 +1858,6 @@ export function OfficeProvider({ children }: { children: React.ReactNode }) {
             humidity: zone.humidity,
             distanceCm: zone.distanceCm,
             motionDetected: zone.motionDetected,
-            potentiometerPercent: zone.potentiometerPercent,
-            potThresholdTemp: zone.potThresholdTemp,
             luxValue: zone.luxValue,
             lightPercent: zone.lightPercent,
             autoMode: zone.autoMode,
@@ -1934,19 +1912,17 @@ export function OfficeProvider({ children }: { children: React.ReactNode }) {
 
       const payload: Esp32StatusPayload =
         kind === 'heat'
-          ? { temp: 31.2, hum: 68, dist: 45, motion: true, pot: 55, potTemp: 28, auto: true, light: true, fan: true, door: false }
+          ? { temp: 31.2, hum: 68, dist: 45, motion: true, auto: true, light: true, fan: true, door: false }
           : kind === 'empty'
-            ? { temp: 25.0, hum: 60, dist: 185, motion: false, pot: 55, potTemp: 28, auto: true, light: false, fan: false, door: false }
+            ? { temp: 25.0, hum: 60, dist: 185, motion: false, auto: true, light: false, fan: false, door: false }
             : kind === 'intruder'
-              ? { temp: 26.0, hum: 60, dist: 35, motion: true, pot: 55, potTemp: 28, alarm: true, security: true }
+              ? { temp: 26.0, hum: 60, dist: 35, motion: true, alarm: true, security: true }
               : kind === 'rfid_ok'
                 ? {
                     temp: 26.0,
                     hum: 60,
                     dist: 40,
                     motion: true,
-                    pot: 55,
-                    potTemp: 28,
                     uid: DEMO_USERS.admin.rfidUid,
                     rfidValid: true,
                     door: true,
@@ -1959,8 +1935,6 @@ export function OfficeProvider({ children }: { children: React.ReactNode }) {
                       hum: 60,
                       dist: 32,
                       motion: true,
-                      pot: 55,
-                      potTemp: 28,
                       uid: 'FF:19:00:8A',
                       rfidValid: false,
                       door: false,
@@ -1972,8 +1946,6 @@ export function OfficeProvider({ children }: { children: React.ReactNode }) {
                       hum: 62,
                       dist: 48,
                       motion: true,
-                      pot: 55,
-                      potTemp: 28,
                       auto: true,
                       light: true,
                       fan: false,

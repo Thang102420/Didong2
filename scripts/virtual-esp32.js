@@ -21,8 +21,6 @@ const state = {
   hum: 62.0,
   dist: 52,
   motion: true,
-  pot: 55,    // % Biến trở xoay GPIO 34
-  potTemp: 28, // Ngưỡng nhiệt độ (20..35 C) từ Biến trở
   lux: 800,   // Quy ước theo trạng thái Relay light (800 / 0)
   auto: true,
   light: true, // Relay 5V (Chiếu sáng)
@@ -68,7 +66,6 @@ function mqttPacket(typeByte, bodyBuf) {
 }
 
 function buildTelemetryPayload() {
-  state.potTemp = Math.round(20 + (state.pot * 15) / 100);
   state.lux = state.light ? 800 : 0;
   state.lcd1 = `T:${Math.round(state.temp)}C H:${Math.round(state.hum)}% ${state.auto ? 'AUTO' : 'MAN '}`.slice(0, 16);
   state.lcd2 = `C:${state.door ? 'MO ' : 'DG '} D:${state.light ? 'ON ' : 'OF '} Q:${state.fan ? 'ON' : 'OF'}`;
@@ -83,8 +80,6 @@ function buildTelemetryPayload() {
   return {
     temp: state.temp,
     hum: state.hum,
-    pot: state.pot,
-    potTemp: state.potTemp,
     lux: state.lux,
     motion: state.motion,
     auto: state.auto,
@@ -105,8 +100,6 @@ function buildTelemetryPayload() {
     temperature: state.temp,
     humidity: state.hum,
     distanceCm: state.dist,
-    potentiometerPercent: state.pot,
-    potThresholdTemp: state.potTemp,
     lastRfidUid: state.uid,
     lastRfidValid: state.rfidValid,
     alarmActive: state.alarm,
@@ -268,8 +261,8 @@ setInterval(() => {
 
   if (state.auto && !state.security) {
     state.light = state.motion;
-    if (state.temp >= state.potTemp) state.fan = true;
-    else if (state.temp < state.potTemp - 1.5) state.fan = false;
+    if (state.temp >= 28) state.fan = true;
+    else if (state.temp < 26.5) state.fan = false;
   }
 
   publishMqtt(TOPIC_TELEMETRY, buildTelemetryPayload());

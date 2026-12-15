@@ -315,7 +315,7 @@ export default function DashboardScreen() {
         {/* Sensor Group Header */}
         <View style={styles.sectionHeader}>
           <Text style={[styles.sectionTitle, { color: palette.text }]}>
-            Nhóm cảm biến (11 thiết bị chuẩn)
+            Nhóm cảm biến (10 thiết bị chuẩn)
           </Text>
           <Pressable onPress={() => router.push('/sensors')}>
             <Text style={[styles.sectionLink, { color: palette.primary }]}>Chi tiết ›</Text>
@@ -367,16 +367,16 @@ export default function DashboardScreen() {
                 { backgroundColor: palette.purpleSoft },
               ]}>
               <Ionicons
-                name="options-outline"
+                name="shield-checkmark-outline"
                 size={18}
                 color={palette.purple}
               />
             </View>
             <Text style={[styles.metricValue, { color: palette.text }]}>
-              {hasLiveData ? `${activeZone.potThresholdTemp}°C` : '--'}
+              {hasLiveData ? (activeZone.motionDetected ? 'Có người' : 'Trống') : '--'}
             </Text>
             <Text style={[styles.metricLabel, { color: palette.textMuted }]}>
-              Biến trở • Ngưỡng quạt ({hasLiveData ? `${activeZone.potentiometerPercent}%` : '--'})
+              HC-SR04 • Hiện diện
             </Text>
           </Card>
         </View>

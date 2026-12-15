@@ -63,7 +63,7 @@ export const SMART_SCENES: SmartScene[] = [
     subtitle: 'ESP32 tự xử lý cảm biến',
     icon: 'sparkles-outline',
     accentColor: '#2563EB',
-    deviceSummary: 'Bật Auto Mode: HC-SR04 bật đèn Relay, DHT11 > ngưỡng Biến trở bật LED quạt',
+    deviceSummary: 'Bật Auto Mode: HC-SR04 bật đèn Relay, DHT11 >= 28°C bật LED quạt',
   },
   {
     id: 'meeting',
@@ -95,7 +95,7 @@ export const ENERGY_DAILY_SERIES: EnergyPoint[] = [
   { label: '08h', kwh: 0.3, costVnd: 810, detail: 'Quẹt thẻ RFID mở cửa Servo & bật Relay chiếu sáng' },
   { label: '10h', kwh: 0.8, costVnd: 2160, detail: 'HC-SR04 ghi nhận có người, Relay chiếu sáng & LED mô phỏng quạt' },
   { label: '12h', kwh: 0.2, costVnd: 540, detail: 'Nghỉ trưa tắt Relay chiếu sáng và LED mô phỏng quạt' },
-  { label: '14h', kwh: 0.9, costVnd: 2430, detail: 'Nhiệt độ DHT11 > ngưỡng Biến trở, kích hoạt LED mô phỏng quạt' },
+  { label: '14h', kwh: 0.9, costVnd: 2430, detail: 'Nhiệt độ DHT11 >= 28°C, kích hoạt LED mô phỏng quạt' },
   { label: '16h', kwh: 0.6, costVnd: 1620, detail: 'Phòng ổn định, tự tắt khi HC-SR04 báo trống' },
   { label: '18h', kwh: 0.1, costVnd: 270, detail: 'Phòng trống, chỉ còn ESP32 + RFID + HC-SR04 trực' },
 ];
@@ -105,7 +105,7 @@ export const ENERGY_WEEKLY_SERIES: EnergyPoint[] = [
   { label: 'T3', kwh: 2.8, costVnd: 7560, detail: 'Tự động tắt Relay đèn theo siêu âm HC-SR04' },
   { label: 'T4', kwh: 3.4, costVnd: 9180, detail: 'Họp nhóm chiều, bật chiếu sáng & mô phỏng quạt' },
   { label: 'T5', kwh: 2.6, costVnd: 7020, detail: 'Tiết kiệm điện nhờ Auto Mode cảm biến' },
-  { label: 'T6', kwh: 2.3, costVnd: 6210, detail: 'Điều chỉnh ngưỡng nhiệt bằng biến trở GPIO 34' },
+  { label: 'T6', kwh: 2.3, costVnd: 6210, detail: 'Điều khiển tự động nhiệt độ phòng qua DHT11' },
   { label: 'T7', kwh: 0.6, costVnd: 1620, detail: 'Chế độ trực an ninh HC-SR04 + RFID' },
 ];
 
@@ -156,8 +156,6 @@ export function createInitialOfficeState(): OfficePersistedState {
         humidity: 0,
         distanceCm: 0,
         motionDetected: false,
-        potentiometerPercent: 55,
-        potThresholdTemp: 28,
         luxValue: 0,
         lightPercent: 0,
         autoMode: true,
@@ -196,7 +194,6 @@ export function createInitialOfficeState(): OfficePersistedState {
           'DHT11 (GPIO 15)',
           'HC-SR04 (TRIG 16 / ECHO 17)',
           'RFID RC522 (SS 5 / RST 4)',
-          'Biến trở ngưỡng nhiệt (GPIO 34)',
           'LCD 16x2 I2C (21/22)',
         ],
         lastSync: 'Chưa nhận dữ liệu',
@@ -205,8 +202,6 @@ export function createInitialOfficeState(): OfficePersistedState {
           humidity: 0,
           distanceCm: 0,
           motionDetected: false,
-          potentiometerPercent: 55,
-          potThresholdTemp: 28,
           luxValue: 0,
           lightPercent: 0,
           autoMode: true,
@@ -238,8 +233,8 @@ export function createInitialOfficeState(): OfficePersistedState {
       },
       {
         id: 'rule-temp-fan',
-        name: 'DHT11 + Biến trở → LED đơn mô phỏng quạt',
-        triggerSummary: 'Auto Mode: Nhiệt độ DHT11 >= ngưỡng Biến trở (20–35°C)',
+        name: 'DHT11 → LED đơn mô phỏng quạt',
+        triggerSummary: 'Auto Mode: Nhiệt độ DHT11 >= 28°C bật • < 26.5°C tắt',
         actionSummary: 'Bật/tắt LED đơn GPIO 27 (mô phỏng trạng thái quạt)',
         enabled: true,
         sensorType: 'temperature',
@@ -386,7 +381,7 @@ export function createInitialOfficeState(): OfficePersistedState {
       {
         id: 'tip-2',
         title: 'Tắt LED mô phỏng quạt khi phòng mát',
-        description: 'Khi DHT11 dưới ngưỡng Biến trở, tắt LED mô phỏng quạt (GPIO 27).',
+        description: 'Khi DHT11 dưới 26.5°C, tắt LED mô phỏng quạt (GPIO 27).',
         savingKwh: '-0.3 kWh/ngày',
         targetDeviceId: 'dev-1',
         applied: false,

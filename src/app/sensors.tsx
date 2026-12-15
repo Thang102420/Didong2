@@ -44,12 +44,12 @@ export default function SensorsScreen() {
         ? 'Chờ dữ liệu'
         : activeZone.sensorFault
           ? 'Lỗi cảm biến'
-          : activeZone.temperature >= activeZone.potThresholdTemp
-            ? `Đạt ngưỡng >= ${activeZone.potThresholdTemp}°C (Quạt LED BẬT)`
-            : `Dưới ngưỡng ${activeZone.potThresholdTemp}°C`,
+          : activeZone.temperature >= 28
+            ? 'Đạt ngưỡng >= 28°C (Quạt LED BẬT)'
+            : 'Dưới ngưỡng 28°C',
       tone: (activeZone.sensorFault
         ? 'danger'
-        : activeZone.temperature >= activeZone.potThresholdTemp
+        : activeZone.temperature >= 28
           ? 'warning'
           : hasLiveData
             ? 'success'
@@ -57,7 +57,7 @@ export default function SensorsScreen() {
       icon: 'thermometer-outline' as const,
       color: palette.warning,
       bg: palette.warningSoft,
-      note: `So sánh với ngưỡng ${activeZone.potThresholdTemp}°C từ biến trở GPIO 34 để tự động bật/tắt LED đơn mô phỏng quạt trong Auto Mode.`,
+      note: 'Tự động bật LED đơn mô phỏng quạt (GPIO 27) khi nhiệt độ >= 28°C và tắt khi < 26.5°C trong Auto Mode.',
     },
     {
       id: 'dht-hum',
@@ -78,27 +78,6 @@ export default function SensorsScreen() {
       color: palette.cyan,
       bg: palette.cyanSoft,
       note: 'Hiển thị trực tiếp lên LCD 16x2 I2C và Mobile App.',
-    },
-    {
-      id: 'pot-threshold',
-      name: 'Potentiometer — Chỉnh ngưỡng nhiệt độ quạt',
-      gpio: 'GPIO 34 (ADC1)',
-      value: hasLiveData ? `${activeZone.potThresholdTemp}°C` : '--',
-      unit: `(${activeZone.potentiometerPercent}% xoay)`,
-      statusLabel: !hasLiveData
-        ? 'Chờ dữ liệu'
-        : activeZone.temperature >= activeZone.potThresholdTemp
-          ? 'Nhiệt phòng đã đạt ngưỡng'
-          : 'Ngưỡng chờ kích hoạt (20–35°C)',
-      tone: (activeZone.temperature >= activeZone.potThresholdTemp
-        ? 'warning'
-        : hasLiveData
-          ? 'success'
-          : 'neutral') as 'warning' | 'success' | 'neutral',
-      icon: 'options-outline' as const,
-      color: palette.purple,
-      bg: palette.purpleSoft,
-      note: 'Xoay biến trở GPIO 34 để điều chỉnh ngưỡng bật/tắt tự động cho LED đơn (mô phỏng quạt) trong phạm vi 20°C–35°C.',
     },
     {
       id: 'hcsr04-dist',
@@ -223,7 +202,7 @@ export default function SensorsScreen() {
           <Text style={[styles.noteText, { color: palette.textSecondary }]}>
             Giá trị lux = {hasLiveData ? activeZone.luxValue : '--'} là giá trị quy ước theo trạng
             thái Relay chiếu sáng hiện tại (800 khi đèn bật / 0 khi đèn tắt), không phải cảm biến đo
-            ánh sáng thực tế (vì bộ phần cứng chính thức chỉ gồm 11 linh kiện).
+            ánh sáng thực tế (vì bộ phần cứng chính thức chỉ gồm 10 linh kiện).
           </Text>
         </Card>
       </ScrollView>

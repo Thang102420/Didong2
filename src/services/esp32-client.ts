@@ -4,8 +4,6 @@ export interface Esp32StatusPayload {
   // Chuẩn MQTT Telemetry (smartoffice_vn_2026/telemetry)
   temp?: number;
   hum?: number;
-  pot?: number;
-  potTemp?: number;
   lux?: number;
   motion?: boolean | number;
   auto?: boolean;
@@ -26,9 +24,6 @@ export interface Esp32StatusPayload {
   humidity?: number;
   distanceCm?: number;
   motionDetected?: boolean;
-  potentiometerPercent?: number;
-  potPercent?: number;
-  potThresholdTemp?: number;
   lightPercent?: number;
   lastRfidUid?: string;
   rfidUid?: string;
@@ -63,8 +58,6 @@ export interface Esp32AlertPayload {
   valid?: boolean;
   access?: 'granted' | 'denied';
   door?: boolean;
-  pot?: number;
-  potTemp?: number;
   temp?: number;
   dist?: number;
   device?: string;
@@ -139,28 +132,6 @@ export function normalizeEsp32Snapshot(
           ? raw.motion > 0
           : distanceCm > 0 && distanceCm < 100;
 
-  const potentiometerPercent = Math.max(
-    0,
-    Math.min(
-      100,
-      Math.round(
-        num(
-          raw.pot ?? raw.potentiometerPercent ?? raw.potPercent,
-          fallback.potentiometerPercent,
-          0
-        )
-      )
-    )
-  );
-
-  const potThresholdTemp = Math.round(
-    num(
-      raw.potTemp ?? raw.potThresholdTemp,
-      20 + (potentiometerPercent * 15) / 100,
-      0
-    )
-  );
-
   const autoMode =
     typeof raw.auto === 'boolean' ? raw.auto : fallback.autoMode;
 
@@ -225,8 +196,6 @@ export function normalizeEsp32Snapshot(
     humidity,
     distanceCm,
     motionDetected,
-    potentiometerPercent,
-    potThresholdTemp,
     luxValue,
     lightPercent: lightOn ? 100 : 0,
     autoMode,

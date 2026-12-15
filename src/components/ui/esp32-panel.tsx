@@ -31,7 +31,7 @@ const SENSOR_PRESETS = [
   'DHT11 (GPIO 15)',
   'HC-SR04 (TRIG 16 / ECHO 17)',
   'RFID RC522 (SS 5 / RST 4)',
-  'Biến trở ngưỡng nhiệt (GPIO 34)',
+  'Relay 5V & LED quạt (26/27)',
   'LCD 16x2 I2C (21/22)',
 ];
 
@@ -413,10 +413,10 @@ export function Esp32Panel() {
               </View>
               <View style={[styles.readingCell, { backgroundColor: palette.surfaceMuted }]}>
                 <Text style={[styles.readingVal, { color: palette.purple }]}>
-                  {hasLiveData ? `${node.latestReading.potThresholdTemp}°C` : '--'}
+                  {hasLiveData ? (node.latestReading.motionDetected ? 'Có người' : 'Trống') : '--'}
                 </Text>
                 <Text style={[styles.readingLbl, { color: palette.textMuted }]}>
-                  Ngưỡng ({hasLiveData ? `${node.latestReading.potentiometerPercent}%` : '--'})
+                  Hiện diện
                 </Text>
               </View>
             </View>

@@ -41,9 +41,6 @@ export interface OfficeZone {
   humidity: number;
   distanceCm: number;
   motionDetected: boolean;
-  /** % góc xoay Biến trở GPIO 34 (0..100%) dùng chỉnh ngưỡng nhiệt độ 20..35°C */
-  potentiometerPercent: number;
-  potThresholdTemp: number;
   /** Giá trị quy ước theo trạng thái đèn Relay hiện tại (800 hoặc 0), không phải số đo ánh sáng thực */
   luxValue: number;
   lightPercent: number;
@@ -94,8 +91,6 @@ export interface Esp32SensorSnapshot {
   humidity: number;
   distanceCm: number;
   motionDetected: boolean;
-  potentiometerPercent: number;
-  potThresholdTemp: number;
   luxValue: number;
   lightPercent: number;
   autoMode: boolean;
@@ -178,8 +173,6 @@ export interface SensorHistoryPoint {
   timeLabel: string;
   temp: number;
   hum: number;
-  potPercent: number;
-  potThresholdTemp: number;
   lux: number;
   motion: boolean;
 }

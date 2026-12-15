@@ -167,8 +167,7 @@ export default function HistoryScreen() {
                       </Text>
                     </View>
                     <Text style={[styles.itemSub, { color: palette.textSecondary }]}>
-                      Biến trở: {pt.potPercent}% (Ngưỡng {pt.potThresholdTemp}°C) • Quy ước:{' '}
-                      {pt.lux} • HC-SR04: {pt.motion ? 'Có người' : 'Trống'}
+                      Ánh sáng quy ước: {pt.lux} • HC-SR04: {pt.motion ? 'Có người' : 'Trống'}
                     </Text>
                   </Card>
                 ))
